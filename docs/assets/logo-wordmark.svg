@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 128" width="400" height="128" role="img" aria-label="Herald">
+  <title>Herald</title>
+  <g transform="translate(0 0)">
+    <rect width="128" height="128" rx="28" fill="#0B1220"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 92 H42 C64 92 64 64 86 64" stroke="#64748B" stroke-width="6"/>
+      <path d="M22 36 H42 C64 36 64 64 86 64" stroke="#38BDF8" stroke-width="6"/>
+      <path d="M22 64 H104" stroke="#F59E0B" stroke-width="9"/>
+      <path d="M92 50 L108 64 L92 78" stroke="#F59E0B" stroke-width="9"/>
+    </g>
+  </g>
+  <text x="152" y="82" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="60" font-weight="700" letter-spacing="-1.5" fill="#0B1220">herald</text>
+</svg>
