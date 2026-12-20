@@ -2,12 +2,14 @@ package io.github.tqha1011.herald_backend.provider.sim;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
 import io.github.tqha1011.herald_backend.notification.Channel;
 import io.github.tqha1011.herald_backend.provider.OutcomeStatus;
+import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
 
@@ -18,7 +20,9 @@ class SimProviderClientTest {
 	}
 
 	private static SimProviderClient sim(double errorRate, double timeoutRate, int rateLimitPerSec) {
-		return new SimProviderClient(new Config(0, errorRate, timeoutRate, rateLimitPerSec));
+		var sim = new SimProviderClient(new ProviderProperties(0, 3, 0, BigDecimal.ZERO, 60_000));
+		sim.configure(new Config(0, errorRate, timeoutRate, rateLimitPerSec));
+		return sim;
 	}
 
 	@Test

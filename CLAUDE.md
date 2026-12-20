@@ -49,4 +49,4 @@ Key rules from the specs that span multiple files:
 
 ## Style
 
-Tabs for indentation in Java. Commit messages use conventional prefixes (`feat:`, `refactor:`, `chore:`).
+Tabs for indentation in Java. Dependency injection is **constructor injection via Lombok `@RequiredArgsConstructor`** on a class with `final` fields; no `@Autowired`, no field or setter injection (test classes may use `@Autowired` fields). Commit messages use conventional prefixes (`feat:`, `refactor:`, `chore:`).

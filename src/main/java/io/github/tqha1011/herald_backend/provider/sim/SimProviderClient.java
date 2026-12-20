@@ -5,7 +5,7 @@ import io.github.tqha1011.herald_backend.provider.OutcomeStatus;
 import io.github.tqha1011.herald_backend.provider.ProviderClient;
 import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
@@ -23,31 +23,23 @@ import java.util.concurrent.atomic.LongAdder;
  * happens, so rejected, rate-limited and timed-out requests are counted too.
  */
 @Service
+@RequiredArgsConstructor
 public class SimProviderClient implements ProviderClient {
 
     /** Runtime-tunable behaviour. Rates are 0..1; timeout and error are checked in that order. */
     public record Config(int latencyMs, double errorRate, double timeoutRate, int rateLimitPerSec) {
     }
 
+    private final ProviderProperties properties;
+
     private final ConcurrentHashMap<UUID, LongAdder> ledger = new ConcurrentHashMap<>();
-    private volatile Config config;
+
+    // null until someone tunes the simulator at runtime; then it wins over the properties.
+    private volatile Config override;
 
     // Fixed one-second window: cheap, and good enough for a simulator.
     private long windowSecond;
     private int windowCount;
-
-    @Autowired
-    public SimProviderClient(ProviderProperties properties) {
-        this(new Config(
-                properties.latencyMs(),
-                0,
-                properties.rateTimeout().doubleValue(),
-                Math.max(1, properties.rateLimitPerMinute() / 60)));
-    }
-
-    SimProviderClient(Config config) {
-        this.config = config;
-    }
 
     @Override
     public String name() {
@@ -57,7 +49,7 @@ public class SimProviderClient implements ProviderClient {
     @Override
     public Outcome sendRequest(SendRequest request) {
         ledger.computeIfAbsent(request.requestId(), id -> new LongAdder()).increment();
-        Config c = config;
+        Config c = currentConfig();
 
         if (request.recipient() == null || request.recipient().isBlank()) {
             return new Outcome(OutcomeStatus.REJECTED, 0, "recipient is blank", "INVALID_RECIPIENT");
@@ -84,7 +76,19 @@ public class SimProviderClient implements ProviderClient {
     }
 
     public void configure(Config config) {
-        this.config = config;
+        this.override = config;
+    }
+
+    private Config currentConfig() {
+        Config tuned = override;
+        if (tuned != null) {
+            return tuned;
+        }
+        return new Config(
+                properties.latencyMs(),
+                0,
+                properties.rateTimeout().doubleValue(),
+                Math.max(1, properties.rateLimitPerMinute() / 60));
     }
 
     /** How many times each request id reached this provider. */
