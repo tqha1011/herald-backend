@@ -1,6 +1,15 @@
 spring:
   application:
     name: herald-backend
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+  threads:
+    virtual:
+      enabled: true
+
 herald:
   provider:
     latency-ms: 50
@@ -10,3 +19,4 @@ herald:
     rate-limit-per-minute: 60000
   worker:
     enabled: true
+
