@@ -1,7 +1,6 @@
 package io.github.tqha1011.herald_backend.outbox;
 
 import java.time.Instant;
-import java.util.UUID;
 
 import org.hibernate.annotations.CreationTimestamp;
 
@@ -30,7 +29,7 @@ public class OutboxEntry {
 	private Long id;
 
 	@Column(name = "notification_id", nullable = false, updatable = false)
-	private UUID notificationId;
+	private Long notificationId;
 
 	@Column(nullable = false, updatable = false)
 	private String stream;

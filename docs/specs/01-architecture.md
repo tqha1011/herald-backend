@@ -43,16 +43,21 @@ commit the single decision point; Redis publishing becomes a retryable side effe
 
 ## 4. Data model (initial)
 
+Convention: every table has a surrogate `bigint` identity `id` as primary key and all foreign keys
+reference it. Anything exposed outside the service (API, SSE) uses a separate `public_id` (UUIDv7),
+never the internal `id`.
+
 ```sql
 notifications (
-  id               uuid primary key,
+  id               bigint generated always as identity primary key,
+  public_id        uuid        not null unique,  -- the only id clients ever see
   client_id        text        not null,
   idempotency_key  text        not null,
   request_hash     bytea       not null,      -- detect same key, different body
   channel          text        not null,      -- SMS | EMAIL | PUSH
   priority         text        not null,      -- OTP | TXN | MARKETING
   recipient        text        not null,
-  payload          jsonb       not null,
+  payload          jsonb       not null,      -- {body, subject?}: channel content, never queried
   status           text        not null,      -- see state machine
   attempt_count    int         not null default 0,
   next_attempt_at  timestamptz,               -- for RETRY_WAIT
@@ -65,8 +70,8 @@ notifications (
 );
 
 outbox (
-  id               bigserial primary key,
-  notification_id  uuid        not null references notifications(id),
+  id               bigint generated always as identity primary key,
+  notification_id  bigint      not null references notifications(id),
   stream           text        not null,
   created_at       timestamptz not null default now(),
   published_at     timestamptz
@@ -74,11 +79,33 @@ outbox (
 -- partial index: unpublished rows only
 create index outbox_unpublished on outbox (id) where published_at is null;
 
+providers (                                  -- a vendor: 'primary' | 'secondary'
+  id               bigint generated always as identity primary key,
+  name             text        not null unique,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+
+provider_channels (                          -- one integration = (provider, channel)
+  id               bigint generated always as identity primary key,
+  provider_id      bigint      not null references providers(id),
+  channel          text        not null,      -- SMS | EMAIL | PUSH
+  enabled          boolean     not null default true,
+  latency_ms       int         not null default 50,       -- simulator knobs, per integration
+  error_rate       double precision not null default 0,
+  timeout_rate     double precision not null default 0,
+  rate_limit_per_sec int       not null default 1000,
+  dedupe           boolean     not null default false,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now(),
+  unique (provider_id, channel)
+);
+
 delivery_attempts (
-  id               bigserial primary key,
-  notification_id  uuid        not null references notifications(id),
+  id               bigint generated always as identity primary key,
+  notification_id  bigint      not null references notifications(id),
   attempt_no       int         not null,
-  provider         text        not null,
+  provider_channel_id bigint   not null references provider_channels(id),
   outcome          text        not null,      -- OK | REJECTED | RATE_LIMITED | TIMEOUT | ERROR
   latency_ms       int,
   error_code       text,
@@ -109,10 +136,10 @@ Rules:
 
 | Method & path | Purpose |
 |---------------|---------|
-| `POST /v1/notifications` | Submit. Header `Idempotency-Key` required. → `202 {id, status}` |
-| `GET /v1/notifications/{id}` | Current state + attempts |
+| `POST /v1/notifications` | Submit. Header `Idempotency-Key` required. → `202 {id, status}` (`id` = `public_id`) |
+| `GET /v1/notifications/{id}` | Current state + attempts (`id` = `public_id`) |
 | `GET /v1/stream` | SSE of status changes (demo page) |
-| `PUT /sim/providers/{name}` | Tune simulator: `latencyMs`, `errorRate`, `rateLimitPerSec`, `timeoutRate`, `dedupe` |
+| `PUT /sim/providers/{name}/channels/{channel}` | Tune simulator for one integration: `latencyMs`, `errorRate`, `rateLimitPerSec`, `timeoutRate`, `dedupe` |
 | `GET /sim/ledger` | Ground truth: how many times each notification id actually reached the provider |
 | `POST /v1/dlq/{id}/replay` | Re-queue a dead message (minimal ops surface, not an admin UI) |
 | `/actuator/prometheus` | Metrics |
@@ -121,8 +148,12 @@ Submit body:
 
 ```json
 { "channel": "SMS", "priority": "OTP", "recipient": "+84901234567",
-  "body": "Your code is 123456", "expiresInSeconds": 120 }
+  "body": "Your code is 123456", "subject": null, "expiresInSeconds": 120 }
 ```
+
+`subject` is optional (email only). `body` and `subject` are stored together as `notifications.payload`.
+`X-Client-Id` header scopes the idempotency key (Phase 1: no auth, defaults to `default`).
+`expiresInSeconds` defaults to 120 for `OTP` and to no deadline for other priorities.
 
 Idempotency behaviour:
 - Same key + same body → original `id`, no new row.

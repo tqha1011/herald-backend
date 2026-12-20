@@ -1,7 +1,6 @@
 spring:
   application:
     name: herald-backend
-
   jpa:
     hibernate:
       ddl-auto: validate
@@ -10,3 +9,14 @@ spring:
   threads:
     virtual:
       enabled: true
+
+herald:
+  provider:
+    latency-ms: 50
+    max-retries: 3
+    retry-delay-ms: 200
+    rate-timeout: 0.0
+    rate-limit-per-minute: 60000
+  worker:
+    enabled: true
+

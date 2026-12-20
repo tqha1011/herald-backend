@@ -1,7 +1,6 @@
 package io.github.tqha1011.herald_backend.notification;
 
 import java.time.Instant;
-import java.util.UUID;
 
 import org.hibernate.annotations.CreationTimestamp;
 
@@ -34,13 +33,15 @@ public class DeliveryAttempt {
 
 	// Plain id, not @ManyToOne: the worker never needs the whole Notification to log an attempt.
 	@Column(name = "notification_id", nullable = false, updatable = false)
-	private UUID notificationId;
+	private Long notificationId;
 
 	@Column(name = "attempt_no", nullable = false, updatable = false)
 	private int attemptNo;
 
-	@Column(nullable = false, updatable = false)
-	private String provider;
+	// Plain id, like notificationId. Identifies the (provider, channel) integration that was called.
+	@Column(name = "provider_channel_id", nullable = false, updatable = false)
+	private Long providerChannelId;
+
 
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, updatable = false)

@@ -1,0 +1,173 @@
+package io.github.tqha1011.herald_backend.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+
+import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
+import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
+import io.github.tqha1011.herald_backend.notification.Channel;
+import io.github.tqha1011.herald_backend.notification.DeliveryAttempt;
+import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
+import io.github.tqha1011.herald_backend.notification.Notification;
+import io.github.tqha1011.herald_backend.notification.NotificationPayload;
+import io.github.tqha1011.herald_backend.notification.NotificationRepository;
+import io.github.tqha1011.herald_backend.notification.NotificationStatus;
+import io.github.tqha1011.herald_backend.notification.Priority;
+import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
+import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
+import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient;
+import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
+
+/**
+ * Runs the worker by hand (the scheduler is off in tests) against the real simulator and Postgres.
+ * The DB is shared with other test classes, so every assertion looks at this test's own notification.
+ */
+@Import(TestcontainersConfiguration.class)
+@SpringBootTest
+class NotificationWorkerTest {
+
+	@Autowired
+	NotificationWorker worker;
+
+	@Autowired
+	SimProviderClient sim;
+
+	@Autowired
+	NotificationRepository notifications;
+
+	@Autowired
+	OutboxRepository outbox;
+
+	@Autowired
+	DeliveryAttemptRepository attempts;
+
+	@BeforeEach
+	void healthyProvider() {
+		sim.configure(new Config(0, 0, 0, 1000));
+	}
+
+	@AfterEach
+	void resetProvider() {
+		sim.configure(null);
+	}
+
+	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount) {
+		Notification n = notifications.saveAndFlush(Notification.builder()
+				.clientId("worker-test")
+				.idempotencyKey(UUID.randomUUID().toString())
+				.requestHash(new byte[32])
+				.channel(Channel.SMS)
+				.priority(Priority.TXN)
+				.recipient(recipient)
+				.payload(new NotificationPayload("hello", null))
+				.expiresAt(expiresAt)
+				.attemptCount(attemptCount)
+				.build());
+		outbox.saveAndFlush(OutboxEntry.builder().notificationId(n.getId()).stream("notif:txn").build());
+		return n;
+	}
+
+	private Notification reload(Notification n) {
+		return notifications.findById(n.getId()).orElseThrow();
+	}
+
+	private List<DeliveryAttempt> attemptsOf(Notification n) {
+		return attempts.findByNotificationIdOrderByAttemptNoAsc(n.getId());
+	}
+
+	@Test
+	void okIsSentAndRecordedAsAttemptOne() {
+		Notification n = enqueue("+84901234567", null, 0);
+
+		worker.processBatch();
+
+		Notification done = reload(n);
+		assertThat(done.getStatus()).isEqualTo(NotificationStatus.SENT);
+		assertThat(done.getSentAt()).isNotNull();
+		assertThat(done.getLeaseUntil()).isNull();
+		assertThat(done.getLastProvider()).isEqualTo("primary");
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> {
+			assertThat(a.getAttemptNo()).isEqualTo(1);
+			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.OK);
+		});
+		// The ledger is the provider's side of the story: it saw the public id exactly once.
+		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);
+	}
+
+	@Test
+	void transientFailureWaitsForRetry() {
+		sim.configure(new Config(0, 1, 0, 1000));
+		Notification n = enqueue("+84901234567", null, 0);
+
+		worker.processBatch();
+
+		Notification waiting = reload(n);
+		assertThat(waiting.getStatus()).isEqualTo(NotificationStatus.RETRY_WAIT);
+		assertThat(waiting.getAttemptCount()).isEqualTo(1);
+		assertThat(waiting.getNextAttemptAt()).isAfter(Instant.now().minusSeconds(1));
+		assertThat(waiting.getLastError()).contains("SIM_ERROR");
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> {
+			assertThat(a.getAttemptNo()).isEqualTo(1);
+			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.ERROR);
+		});
+	}
+
+	@Test
+	void rejectionIsPermanent() {
+		Notification n = enqueue(" ", null, 0);
+
+		worker.processBatch();
+
+		Notification dead = reload(n);
+		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
+		assertThat(dead.getLastError()).contains("INVALID_RECIPIENT");
+		assertThat(attemptsOf(n)).singleElement()
+				.extracting(DeliveryAttempt::getOutcome).isEqualTo(AttemptOutcome.REJECTED);
+	}
+
+	@Test
+	void lastAllowedAttemptFailingIsDead() {
+		sim.configure(new Config(0, 1, 0, 1000));
+		// maxRetries is 3 in application.yaml, and two attempts were already used.
+		Notification n = enqueue("+84901234567", null, 2);
+
+		worker.processBatch();
+
+		Notification dead = reload(n);
+		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
+		assertThat(dead.getLastError()).startsWith("retries exhausted");
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(3));
+	}
+
+	@Test
+	void expiredNotificationIsNeverSent() {
+		Notification n = enqueue("+84901234567", Instant.now().minusSeconds(5), 0);
+
+		worker.processBatch();
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.EXPIRED);
+		assertThat(attemptsOf(n)).isEmpty();
+		assertThat(sim.ledger()).doesNotContainKey(n.getPublicId());
+	}
+
+	@Test
+	void outboxRowIsTakenSoNothingIsSentTwice() {
+		Notification n = enqueue("+84901234567", null, 0);
+
+		worker.processBatch();
+		worker.processBatch();
+
+		assertThat(attemptsOf(n)).hasSize(1);
+		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);
+	}
+}
