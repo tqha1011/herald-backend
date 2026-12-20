@@ -20,7 +20,7 @@ services:
       - 'postgres_data:/var/lib/postgresql/data'
   cache:
     image: 'redis:8.6.1-alpine'
-    container_name: 'bidtix-redis'
+    container_name: 'herald-backend-redis'
     labels:
       # Spring Boot's Compose support connects to Redis with the host and port only, without the password. Ignored here,
       # the settings of spring.data.redis in application.yaml apply.
@@ -52,3 +52,4 @@ networks:
 
 volumes:
   postgres_data:
+  redis-data:
