@@ -119,6 +119,27 @@ class SchemaMigrationTest {
 	}
 
 	@Test
+	void providerChannelIsFoundByProviderNameAndChannel() {
+		assertThat(providerChannels.findByProviderNameAndChannel("primary", Channel.EMAIL)).get()
+				.extracting(ProviderChannel::getChannel).isEqualTo(Channel.EMAIL);
+		assertThat(providerChannels.findByProviderNameAndChannel("nope", Channel.EMAIL)).isEmpty();
+	}
+
+	@Test
+	void createAppendsAnAttemptRow() {
+		Notification saved = notifications.saveAndFlush(sample("create-attempt").build());
+
+		attempts.create(saved.getId(), 1, primarySms().getId(), AttemptOutcome.TIMEOUT, 2000, "TIMEOUT");
+		attempts.create(saved.getId(), 2, primarySms().getId(), AttemptOutcome.OK, 35, null);
+
+		assertThat(attempts.findByNotificationIdOrderByAttemptNoAsc(saved.getId()))
+				.extracting(DeliveryAttempt::getAttemptNo, DeliveryAttempt::getOutcome, DeliveryAttempt::getErrorCode)
+				.containsExactly(
+						org.assertj.core.groups.Tuple.tuple(1, AttemptOutcome.TIMEOUT, "TIMEOUT"),
+						org.assertj.core.groups.Tuple.tuple(2, AttemptOutcome.OK, null));
+	}
+
+	@Test
 	void attemptWithUnknownProviderChannelIsRejectedByTheDatabase() {
 		Notification saved = notifications.saveAndFlush(sample("fk-provider").build());
 

@@ -1,7 +1,7 @@
 package io.github.tqha1011.herald_backend.provider.sim;
 
 import io.github.tqha1011.herald_backend.provider.Outcome;
-import io.github.tqha1011.herald_backend.provider.OutcomeStatus;
+import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.provider.ProviderClient;
 import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
@@ -43,7 +43,7 @@ public class SimProviderClient implements ProviderClient {
 
     @Override
     public String name() {
-        return "SIM";
+        return "primary";
     }
 
     @Override
@@ -52,27 +52,27 @@ public class SimProviderClient implements ProviderClient {
         Config c = currentConfig();
 
         if (request.recipient() == null || request.recipient().isBlank()) {
-            return new Outcome(OutcomeStatus.REJECTED, 0, "recipient is blank", "INVALID_RECIPIENT");
+            return new Outcome(AttemptOutcome.REJECTED, 0, "recipient is blank", "INVALID_RECIPIENT");
         }
         if (!allow(c.rateLimitPerSec())) {
-            return new Outcome(OutcomeStatus.RATE_LIMITED, 0, "rate limit exceeded", "RATE_LIMITED");
+            return new Outcome(AttemptOutcome.RATE_LIMITED, 0, "rate limit exceeded", "RATE_LIMITED");
         }
 
         try {
             Thread.sleep(c.latencyMs());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new Outcome(OutcomeStatus.ERROR, c.latencyMs(), "interrupted", "INTERRUPTED");
+            return new Outcome(AttemptOutcome.ERROR, c.latencyMs(), "interrupted", "INTERRUPTED");
         }
 
         double roll = ThreadLocalRandom.current().nextDouble();
         if (roll < c.timeoutRate()) {
-            return new Outcome(OutcomeStatus.TIMEOUT, c.latencyMs(), "no response", "TIMEOUT");
+            return new Outcome(AttemptOutcome.TIMEOUT, c.latencyMs(), "no response", "TIMEOUT");
         }
         if (roll < c.timeoutRate() + c.errorRate()) {
-            return new Outcome(OutcomeStatus.ERROR, c.latencyMs(), "simulated failure", "SIM_ERROR");
+            return new Outcome(AttemptOutcome.ERROR, c.latencyMs(), "simulated failure", "SIM_ERROR");
         }
-        return new Outcome(OutcomeStatus.OK, c.latencyMs(), null, null);
+        return new Outcome(AttemptOutcome.OK, c.latencyMs(), null, null);
     }
 
     public void configure(Config config) {

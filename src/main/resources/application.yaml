@@ -8,3 +8,5 @@ herald:
     retry-delay-ms: 200
     rate-timeout: 0.0
     rate-limit-per-minute: 60000
+  worker:
+    enabled: true

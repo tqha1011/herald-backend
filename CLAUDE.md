@@ -48,6 +48,8 @@ Key rules from the specs that span multiple files:
 
 `herald.provider.*` binds to the `ProviderProperties` record (`@ConfigurationPropertiesScan` on the application class). Every field is a primitive or non-null type, so each key must have a value in `application.yaml`; a blank key fails context startup for the app and for every `@SpringBootTest`.
 
+`herald.worker.enabled` turns the `@Scheduled` worker on (`SchedulingConfig`); tests set it to `false` in `src/test/resources/application.properties` and call `NotificationWorker.processBatch()` directly.
+
 ## Style
 
 Tabs for indentation in Java. Dependency injection is **constructor injection via Lombok `@RequiredArgsConstructor`** on a class with `final` fields; no `@Autowired`, no field or setter injection (test classes may use `@Autowired` fields). Commit messages use conventional prefixes (`feat:`, `refactor:`, `chore:`).

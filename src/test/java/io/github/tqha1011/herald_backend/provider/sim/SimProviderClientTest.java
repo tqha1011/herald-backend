@@ -8,7 +8,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 import io.github.tqha1011.herald_backend.notification.Channel;
-import io.github.tqha1011.herald_backend.provider.OutcomeStatus;
+import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
@@ -29,18 +29,18 @@ class SimProviderClientTest {
 	void okByDefault() {
 		var outcome = sim(0, 0, 1000).sendRequest(request(UUID.randomUUID(), "+84901234567"));
 
-		assertThat(outcome.status()).isEqualTo(OutcomeStatus.OK);
+		assertThat(outcome.status()).isEqualTo(AttemptOutcome.OK);
 		assertThat(outcome.errorCode()).isNull();
 	}
 
 	@Test
 	void eachOutcomeCanBeProducedOnDemand() {
 		assertThat(sim(1, 0, 1000).sendRequest(request(UUID.randomUUID(), "+84901234567")).status())
-				.isEqualTo(OutcomeStatus.ERROR);
+				.isEqualTo(AttemptOutcome.ERROR);
 		assertThat(sim(0, 1, 1000).sendRequest(request(UUID.randomUUID(), "+84901234567")).status())
-				.isEqualTo(OutcomeStatus.TIMEOUT);
+				.isEqualTo(AttemptOutcome.TIMEOUT);
 		assertThat(sim(0, 0, 1000).sendRequest(request(UUID.randomUUID(), " ")).status())
-				.isEqualTo(OutcomeStatus.REJECTED);
+				.isEqualTo(AttemptOutcome.REJECTED);
 	}
 
 	@Test
@@ -52,7 +52,7 @@ class SimProviderClientTest {
 				.mapToObj(i -> sim.sendRequest(request(UUID.randomUUID(), "+84901234567")).status())
 				.toList();
 
-		assertThat(statuses).contains(OutcomeStatus.RATE_LIMITED);
+		assertThat(statuses).contains(AttemptOutcome.RATE_LIMITED);
 	}
 
 	@Test
