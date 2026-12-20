@@ -15,6 +15,8 @@ import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.provider.Provider;
+import io.github.tqha1011.herald_backend.provider.ProviderChannel;
+import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
 import io.github.tqha1011.herald_backend.provider.ProviderRepository;
 
 /**
@@ -36,6 +38,9 @@ class SchemaMigrationTest {
 
 	@Autowired
 	ProviderRepository providers;
+
+	@Autowired
+	ProviderChannelRepository providerChannels;
 
 	private Notification.NotificationBuilder sample(String key) {
 		return Notification.builder()
@@ -61,9 +66,9 @@ class SchemaMigrationTest {
 		assertThat(found.getCreatedAt()).isNotNull();
 
 		outbox.saveAndFlush(OutboxEntry.builder().notificationId(saved.getId()).stream("notif:otp").build());
-		Long primaryId = providers.findByName("primary").orElseThrow().getId();
+		Long primarySms = primarySms().getId();
 		attempts.saveAndFlush(DeliveryAttempt.builder().notificationId(saved.getId()).attemptNo(1)
-				.providerId(primaryId).outcome(AttemptOutcome.OK).latencyMs(12).build());
+				.providerChannelId(primarySms).outcome(AttemptOutcome.OK).latencyMs(12).build());
 
 		assertThat(attempts.findByNotificationIdOrderByAttemptNoAsc(saved.getId())).hasSize(1);
 	}
@@ -85,33 +90,48 @@ class SchemaMigrationTest {
 				.isInstanceOf(DataIntegrityViolationException.class);
 	}
 
-	@Test
-	void providersAreSeededAndTunable() {
+	private ProviderChannel primarySms() {
 		Provider primary = providers.findByName("primary").orElseThrow();
-		assertThat(primary.getChannel()).isEqualTo(Channel.SMS);
-		assertThat(providers.findByName("secondary")).isPresent();
-
-		primary.tune(200, 0.25, 0.1, 500, true);
-		providers.saveAndFlush(primary);
-
-		Provider reloaded = providers.findByName("primary").orElseThrow();
-		assertThat(reloaded.getLatencyMs()).isEqualTo(200);
-		assertThat(reloaded.getErrorRate()).isEqualTo(0.25);
-		assertThat(reloaded.isDedupe()).isTrue();
+		return providerChannels.findByProviderIdAndChannel(primary.getId(), Channel.SMS).orElseThrow();
 	}
 
 	@Test
-	void attemptWithUnknownProviderIsRejectedByTheDatabase() {
+	void everyProviderIsSeededForEveryChannel() {
+		assertThat(providers.findByName("primary")).isPresent();
+		assertThat(providers.findByName("secondary")).isPresent();
+		for (Channel channel : Channel.values()) {
+			assertThat(providerChannels.findAll().stream().filter(pc -> pc.getChannel() == channel)).hasSize(2);
+		}
+	}
+
+	@Test
+	void providerChannelIsTunableIndependentlyOfOtherChannels() {
+		ProviderChannel sms = primarySms();
+		sms.tune(200, 0.25, 0.1, 500, true);
+		providerChannels.saveAndFlush(sms);
+
+		ProviderChannel reloaded = primarySms();
+		assertThat(reloaded.getLatencyMs()).isEqualTo(200);
+		assertThat(reloaded.getErrorRate()).isEqualTo(0.25);
+		assertThat(reloaded.isDedupe()).isTrue();
+
+		ProviderChannel email = providerChannels
+				.findByProviderIdAndChannel(reloaded.getProviderId(), Channel.EMAIL).orElseThrow();
+		assertThat(email.getErrorRate()).isZero();
+	}
+
+	@Test
+	void attemptWithUnknownProviderChannelIsRejectedByTheDatabase() {
 		Notification saved = notifications.saveAndFlush(sample("fk-provider").build());
 
 		assertThatThrownBy(() -> attempts.saveAndFlush(DeliveryAttempt.builder().notificationId(saved.getId())
-				.attemptNo(1).providerId(Long.MAX_VALUE).outcome(AttemptOutcome.OK).build()))
+				.attemptNo(1).providerChannelId(Long.MAX_VALUE).outcome(AttemptOutcome.OK).build()))
 				.isInstanceOf(DataIntegrityViolationException.class);
 	}
 
 	@Test
 	void providerRejectsOutOfRangeRates() {
-		Provider primary = providers.findByName("primary").orElseThrow();
+		ProviderChannel primary = primarySms();
 
 		assertThatThrownBy(() -> primary.tune(10, 1.5, 0, 100, false))
 				.isInstanceOf(IllegalArgumentException.class);

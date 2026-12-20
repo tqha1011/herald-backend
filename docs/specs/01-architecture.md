@@ -79,25 +79,33 @@ outbox (
 -- partial index: unpublished rows only
 create index outbox_unpublished on outbox (id) where published_at is null;
 
-providers (                                  -- simulator config, see section 6
+providers (                                  -- a vendor: 'primary' | 'secondary'
   id               bigint generated always as identity primary key,
-  name             text        not null unique,   -- 'primary' | 'secondary'
-  channel          text        not null,
+  name             text        not null unique,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+
+provider_channels (                          -- one integration = (provider, channel)
+  id               bigint generated always as identity primary key,
+  provider_id      bigint      not null references providers(id),
+  channel          text        not null,      -- SMS | EMAIL | PUSH
   enabled          boolean     not null default true,
-  latency_ms       int         not null default 50,
+  latency_ms       int         not null default 50,       -- simulator knobs, per integration
   error_rate       double precision not null default 0,
   timeout_rate     double precision not null default 0,
   rate_limit_per_sec int       not null default 1000,
   dedupe           boolean     not null default false,
   created_at       timestamptz not null default now(),
-  updated_at       timestamptz not null default now()
+  updated_at       timestamptz not null default now(),
+  unique (provider_id, channel)
 );
 
 delivery_attempts (
   id               bigint generated always as identity primary key,
   notification_id  bigint      not null references notifications(id),
   attempt_no       int         not null,
-  provider_id      bigint      not null references providers(id),
+  provider_channel_id bigint   not null references provider_channels(id),
   outcome          text        not null,      -- OK | REJECTED | RATE_LIMITED | TIMEOUT | ERROR
   latency_ms       int,
   error_code       text,
@@ -131,7 +139,7 @@ Rules:
 | `POST /v1/notifications` | Submit. Header `Idempotency-Key` required. → `202 {id, status}` (`id` = `public_id`) |
 | `GET /v1/notifications/{id}` | Current state + attempts (`id` = `public_id`) |
 | `GET /v1/stream` | SSE of status changes (demo page) |
-| `PUT /sim/providers/{name}` | Tune simulator: `latencyMs`, `errorRate`, `rateLimitPerSec`, `timeoutRate`, `dedupe` |
+| `PUT /sim/providers/{name}/channels/{channel}` | Tune simulator for one integration: `latencyMs`, `errorRate`, `rateLimitPerSec`, `timeoutRate`, `dedupe` |
 | `GET /sim/ledger` | Ground truth: how many times each notification id actually reached the provider |
 | `POST /v1/dlq/{id}/replay` | Re-queue a dead message (minimal ops surface, not an admin UI) |
 | `/actuator/prometheus` | Metrics |

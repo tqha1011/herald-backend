@@ -38,9 +38,10 @@ public class DeliveryAttempt {
 	@Column(name = "attempt_no", nullable = false, updatable = false)
 	private int attemptNo;
 
-	// Plain id, like notificationId: the attempt log doesn't need the whole Provider.
-	@Column(name = "provider_id", nullable = false, updatable = false)
-	private Long providerId;
+	// Plain id, like notificationId. Identifies the (provider, channel) integration that was called.
+	@Column(name = "provider_channel_id", nullable = false, updatable = false)
+	private Long providerChannelId;
+
 
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, updatable = false)

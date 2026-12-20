@@ -69,42 +69,55 @@ create index idx_outbox_unpublished
     on outbox (id)
     where published_at is null;
 
--- Provider simulator config. One row per fake provider; PUT /sim/providers/{name} updates it at
--- runtime. notifications.last_provider stays plain text (informational, no FK).
+-- A provider is a vendor (primary, secondary, later real ones). What actually gets configured,
+-- rate-limited, circuit-broken and failed over is one (provider, channel) pair: a vendor's SMS API
+-- can be down while its email API is fine. So the simulator knobs live on provider_channels.
+-- notifications.last_provider stays plain text (informational, no FK).
 create table providers (
     id                  bigint           generated always as identity primary key,
     name                text             not null,          -- 'primary' | 'secondary'
+    created_at          timestamptz      not null default now(),
+    updated_at          timestamptz      not null default now(),
+
+    constraint uq_providers_name unique (name)
+);
+
+create table provider_channels (
+    id                  bigint           generated always as identity primary key,
+    provider_id         bigint           not null references providers (id),
     channel             text             not null,
     enabled             boolean          not null default true,
 
     -- Simulator knobs
     latency_ms          integer          not null default 50,
-    error_rate          double precision not null default 0,   -- 0..1, share of calls answered with ERROR
-    timeout_rate        double precision not null default 0,   -- 0..1, share of calls that never answer
+    error_rate          double precision not null default 0,    -- 0..1, share of calls answered with ERROR
+    timeout_rate        double precision not null default 0,    -- 0..1, share of calls that never answer
     rate_limit_per_sec  integer          not null default 1000,
     dedupe              boolean          not null default false,
 
     created_at          timestamptz      not null default now(),
     updated_at          timestamptz      not null default now(),
 
-    constraint uq_providers_name      unique (name),
-    constraint ck_providers_channel   check (channel in ('SMS', 'EMAIL', 'PUSH')),
-    constraint ck_providers_latency   check (latency_ms >= 0),
-    constraint ck_providers_error     check (error_rate   between 0 and 1),
-    constraint ck_providers_timeout   check (timeout_rate between 0 and 1),
-    constraint ck_providers_rate      check (rate_limit_per_sec > 0)
+    constraint uq_provider_channels      unique (provider_id, channel),
+    constraint ck_provider_channels_channel check (channel in ('SMS', 'EMAIL', 'PUSH')),
+    constraint ck_provider_channels_latency check (latency_ms >= 0),
+    constraint ck_provider_channels_error   check (error_rate   between 0 and 1),
+    constraint ck_provider_channels_timeout check (timeout_rate between 0 and 1),
+    constraint ck_provider_channels_rate    check (rate_limit_per_sec > 0)
 );
 
-insert into providers (name, channel) values
-    ('primary',   'SMS'),
-    ('secondary', 'SMS');
+insert into providers (name) values ('primary'), ('secondary');
+
+insert into provider_channels (provider_id, channel)
+select p.id, c.channel
+from providers p cross join (values ('SMS'), ('EMAIL'), ('PUSH')) as c (channel);
 
 create table delivery_attempts (
     id               bigint      generated always as identity primary key,
     notification_id  bigint      not null references notifications (id),
     attempt_no       integer     not null,
-    -- RESTRICT: a provider with history can't be deleted; disable it (enabled = false) instead.
-    provider_id      bigint      not null references providers (id),
+    -- RESTRICT: an integration with history can't be deleted; disable it (enabled = false) instead.
+    provider_channel_id bigint   not null references provider_channels (id),
     outcome          text        not null,
     latency_ms       integer,
     error_code       text,
@@ -114,4 +127,4 @@ create table delivery_attempts (
     constraint ck_attempts_outcome check (outcome in ('OK', 'REJECTED', 'RATE_LIMITED', 'TIMEOUT', 'ERROR'))
 );
 
-create index idx_attempts_provider on delivery_attempts (provider_id);
+create index idx_attempts_provider_channel on delivery_attempts (provider_channel_id);
