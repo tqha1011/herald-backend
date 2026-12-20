@@ -14,6 +14,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
+import io.github.tqha1011.herald_backend.provider.Provider;
+import io.github.tqha1011.herald_backend.provider.ProviderRepository;
 
 /**
  * Flyway applies V1 on an empty Postgres and Hibernate validates the entities against it.
@@ -31,6 +33,9 @@ class SchemaMigrationTest {
 
 	@Autowired
 	DeliveryAttemptRepository attempts;
+
+	@Autowired
+	ProviderRepository providers;
 
 	private Notification.NotificationBuilder sample(String key) {
 		return Notification.builder()
@@ -66,6 +71,38 @@ class SchemaMigrationTest {
 
 		assertThatThrownBy(() -> notifications.saveAndFlush(sample("dup-key").build()))
 				.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	@Test
+	void providersAreSeededAndTunable() {
+		Provider primary = providers.findById("primary").orElseThrow();
+		assertThat(primary.getChannel()).isEqualTo(Channel.SMS);
+		assertThat(providers.findById("secondary")).isPresent();
+
+		primary.tune(200, 0.25, 0.1, 500, true);
+		providers.saveAndFlush(primary);
+
+		Provider reloaded = providers.findById("primary").orElseThrow();
+		assertThat(reloaded.getLatencyMs()).isEqualTo(200);
+		assertThat(reloaded.getErrorRate()).isEqualTo(0.25);
+		assertThat(reloaded.isDedupe()).isTrue();
+	}
+
+	@Test
+	void attemptWithUnknownProviderIsRejectedByTheDatabase() {
+		Notification saved = notifications.saveAndFlush(sample("fk-provider").build());
+
+		assertThatThrownBy(() -> attempts.saveAndFlush(DeliveryAttempt.builder().notificationId(saved.getId())
+				.attemptNo(1).provider("no-such-provider").outcome(AttemptOutcome.OK).build()))
+				.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	@Test
+	void providerRejectsOutOfRangeRates() {
+		Provider primary = providers.findById("primary").orElseThrow();
+
+		assertThatThrownBy(() -> primary.tune(10, 1.5, 0, 100, false))
+				.isInstanceOf(IllegalArgumentException.class);
 	}
 
 	@Test
