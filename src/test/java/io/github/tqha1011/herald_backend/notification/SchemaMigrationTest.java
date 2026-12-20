@@ -3,8 +3,6 @@ package io.github.tqha1011.herald_backend.notification;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.util.Map;
-
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -50,7 +48,7 @@ class SchemaMigrationTest {
 				.channel(Channel.SMS)
 				.priority(Priority.OTP)
 				.recipient("+84901234567")
-				.payload(Map.of("body", "Your code is 123456"));
+				.payload(new NotificationPayload("Your code is 123456", null));
 	}
 
 	@Test
@@ -62,7 +60,7 @@ class SchemaMigrationTest {
 		assertThat(notifications.findByPublicId(saved.getPublicId())).isPresent();
 		Notification found = notifications.findById(saved.getId()).orElseThrow();
 		assertThat(found.getStatus()).isEqualTo(NotificationStatus.QUEUED);
-		assertThat(found.getPayload()).containsEntry("body", "Your code is 123456");
+		assertThat(found.getPayload().body()).isEqualTo("Your code is 123456");
 		assertThat(found.getCreatedAt()).isNotNull();
 
 		outbox.saveAndFlush(OutboxEntry.builder().notificationId(saved.getId()).stream("notif:otp").build());

@@ -57,7 +57,7 @@ notifications (
   channel          text        not null,      -- SMS | EMAIL | PUSH
   priority         text        not null,      -- OTP | TXN | MARKETING
   recipient        text        not null,
-  payload          jsonb       not null,
+  payload          jsonb       not null,      -- {body, subject?}: channel content, never queried
   status           text        not null,      -- see state machine
   attempt_count    int         not null default 0,
   next_attempt_at  timestamptz,               -- for RETRY_WAIT
@@ -148,8 +148,12 @@ Submit body:
 
 ```json
 { "channel": "SMS", "priority": "OTP", "recipient": "+84901234567",
-  "body": "Your code is 123456", "expiresInSeconds": 120 }
+  "body": "Your code is 123456", "subject": null, "expiresInSeconds": 120 }
 ```
+
+`subject` is optional (email only). `body` and `subject` are stored together as `notifications.payload`.
+`X-Client-Id` header scopes the idempotency key (Phase 1: no auth, defaults to `default`).
+`expiresInSeconds` defaults to 120 for `OTP` and to no deadline for other priorities.
 
 Idempotency behaviour:
 - Same key + same body → original `id`, no new row.

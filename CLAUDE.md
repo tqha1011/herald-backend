@@ -38,6 +38,7 @@ Key rules from the specs that span multiple files:
 
 - Schema changes are **Flyway only** (`src/main/resources/db/migration`); Hibernate must only validate (`spring.jpa.hibernate.ddl-auto=validate`).
 - Every table has `id bigint generated always as identity` as primary key, and all foreign keys reference it. Anything exposed outside the service (API, SSE) uses a separate `public_id` (UUIDv7, currently only on `notifications`), never the internal `id`. In the API, `{id}` means `public_id`.
+- `notifications.payload` is jsonb mapped to the `NotificationPayload(body, subject)` record (subject is email-only and nullable). Put channel-specific content there, not in new columns.
 - Enum-like columns are `text` + `CHECK`, not PG enum types, and mapped with `@Enumerated(EnumType.STRING)`.
 - Entities reference other entities by plain id (e.g. `DeliveryAttempt.notificationId`, `providerId`), not `@ManyToOne`. They use Lombok `@Getter` + `@Builder` with a protected no-args constructor.
 - `V1__init.sql` is still being edited in place (pre-release, no deployed DB). After changing it, drop the local compose Postgres volume or Flyway reports a checksum mismatch.

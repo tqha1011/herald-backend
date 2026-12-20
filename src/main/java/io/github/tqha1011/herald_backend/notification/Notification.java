@@ -1,7 +1,6 @@
 package io.github.tqha1011.herald_backend.notification;
 
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
 
 import org.hibernate.annotations.CreationTimestamp;
@@ -67,7 +66,7 @@ public class Notification {
 
 	@JdbcTypeCode(SqlTypes.JSON)
 	@Column(nullable = false, updatable = false)
-	private Map<String, Object> payload;
+	private NotificationPayload payload;
 
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false)
