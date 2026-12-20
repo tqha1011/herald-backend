@@ -53,16 +53,28 @@ class SchemaMigrationTest {
 		Notification saved = notifications.saveAndFlush(sample("round-trip").build());
 
 		assertThat(saved.getId()).isNotNull();
+		assertThat(saved.getPublicId()).isNotNull();
+		assertThat(notifications.findByPublicId(saved.getPublicId())).isPresent();
 		Notification found = notifications.findById(saved.getId()).orElseThrow();
 		assertThat(found.getStatus()).isEqualTo(NotificationStatus.QUEUED);
 		assertThat(found.getPayload()).containsEntry("body", "Your code is 123456");
 		assertThat(found.getCreatedAt()).isNotNull();
 
 		outbox.saveAndFlush(OutboxEntry.builder().notificationId(saved.getId()).stream("notif:otp").build());
+		Long primaryId = providers.findByName("primary").orElseThrow().getId();
 		attempts.saveAndFlush(DeliveryAttempt.builder().notificationId(saved.getId()).attemptNo(1)
-				.provider("primary").outcome(AttemptOutcome.OK).latencyMs(12).build());
+				.providerId(primaryId).outcome(AttemptOutcome.OK).latencyMs(12).build());
 
 		assertThat(attempts.findByNotificationIdOrderByAttemptNoAsc(saved.getId())).hasSize(1);
+	}
+
+	@Test
+	void publicIdsAreUniquePerNotification() {
+		Notification a = notifications.saveAndFlush(sample("pub-a").build());
+		Notification b = notifications.saveAndFlush(sample("pub-b").build());
+
+		assertThat(a.getPublicId()).isNotEqualTo(b.getPublicId());
+		assertThat(a.getId()).isNotEqualTo(b.getId());
 	}
 
 	@Test
@@ -75,14 +87,14 @@ class SchemaMigrationTest {
 
 	@Test
 	void providersAreSeededAndTunable() {
-		Provider primary = providers.findById("primary").orElseThrow();
+		Provider primary = providers.findByName("primary").orElseThrow();
 		assertThat(primary.getChannel()).isEqualTo(Channel.SMS);
-		assertThat(providers.findById("secondary")).isPresent();
+		assertThat(providers.findByName("secondary")).isPresent();
 
 		primary.tune(200, 0.25, 0.1, 500, true);
 		providers.saveAndFlush(primary);
 
-		Provider reloaded = providers.findById("primary").orElseThrow();
+		Provider reloaded = providers.findByName("primary").orElseThrow();
 		assertThat(reloaded.getLatencyMs()).isEqualTo(200);
 		assertThat(reloaded.getErrorRate()).isEqualTo(0.25);
 		assertThat(reloaded.isDedupe()).isTrue();
@@ -93,13 +105,13 @@ class SchemaMigrationTest {
 		Notification saved = notifications.saveAndFlush(sample("fk-provider").build());
 
 		assertThatThrownBy(() -> attempts.saveAndFlush(DeliveryAttempt.builder().notificationId(saved.getId())
-				.attemptNo(1).provider("no-such-provider").outcome(AttemptOutcome.OK).build()))
+				.attemptNo(1).providerId(Long.MAX_VALUE).outcome(AttemptOutcome.OK).build()))
 				.isInstanceOf(DataIntegrityViolationException.class);
 	}
 
 	@Test
 	void providerRejectsOutOfRangeRates() {
-		Provider primary = providers.findById("primary").orElseThrow();
+		Provider primary = providers.findByName("primary").orElseThrow();
 
 		assertThatThrownBy(() -> primary.tune(10, 1.5, 0, 100, false))
 				.isInstanceOf(IllegalArgumentException.class);

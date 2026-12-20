@@ -15,6 +15,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.AccessLevel;
@@ -36,9 +37,13 @@ import lombok.NoArgsConstructor;
 public class Notification {
 
 	@Id
-	@GeneratedValue
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	/** The only id that leaves the service (API, SSE). Never expose {@link #id}. */
 	@UuidGenerator(style = UuidGenerator.Style.VERSION_7)
-	private UUID id;
+	@Column(name = "public_id", nullable = false, updatable = false, unique = true)
+	private UUID publicId;
 
 	@Column(name = "client_id", nullable = false, updatable = false)
 	private String clientId;
