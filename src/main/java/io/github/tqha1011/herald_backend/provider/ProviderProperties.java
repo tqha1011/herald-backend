@@ -10,6 +10,9 @@ public record ProviderProperties(
         int maxRetries,
         int retryDelayMs,
         BigDecimal rateTimeout,
-        int rateLimitPerMinute
+        int rateLimitPerMinute,
+        String baseUrl,
+        int connectTimeoutMs,
+        int readTimeoutMs
 ) {
 }

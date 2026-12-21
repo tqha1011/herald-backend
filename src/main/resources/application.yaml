@@ -17,6 +17,9 @@ herald:
     retry-delay-ms: 200
     rate-timeout: 0.0
     rate-limit-per-minute: 60000
+    base-url: http://localhost:8080
+    connect-timeout-ms: 1000
+    read-timeout-ms: 2000
   worker:
     enabled: true
 

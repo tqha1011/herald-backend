@@ -31,3 +31,16 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Local environment and secrets ###
+.env
+.env.*
+!.env.example
+
+### Tooling ###
+.codegraph/
+.claude/settings.local.json
+
+### Logs and OS ###
+*.log
+.DS_Store
