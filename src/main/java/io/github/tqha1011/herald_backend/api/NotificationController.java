@@ -1,6 +1,8 @@
 package io.github.tqha1011.herald_backend.api;
 
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -11,6 +13,8 @@ import io.github.tqha1011.herald_backend.notification.NewNotification;
 import io.github.tqha1011.herald_backend.notification.Notification;
 import io.github.tqha1011.herald_backend.notification.NotificationPayload;
 import io.github.tqha1011.herald_backend.notification.NotificationService;
+import java.util.UUID;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
@@ -38,5 +42,11 @@ public class NotificationController {
 				new NotificationPayload(request.body(), request.subject()),
 				request.expiresInSeconds()));
 		return ResponseEntity.accepted().body(new NotificationResponse(notification.getPublicId(), notification.getStatus()));
+	}
+
+	/** {@code id} is the public id returned by the POST. Unknown id is 404, a malformed one is 400. */
+	@GetMapping("/{id}")
+	public NotificationDetailResponse get(@PathVariable UUID id) {
+		return NotificationDetailResponse.from(service.view(id));
 	}
 }

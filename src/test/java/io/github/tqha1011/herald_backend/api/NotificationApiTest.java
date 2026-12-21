@@ -1,6 +1,7 @@
 package io.github.tqha1011.herald_backend.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -23,7 +24,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
+import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.notification.Channel;
+import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
 import io.github.tqha1011.herald_backend.notification.NewNotification;
 import io.github.tqha1011.herald_backend.notification.Notification;
 import io.github.tqha1011.herald_backend.notification.NotificationPayload;
@@ -31,6 +34,7 @@ import io.github.tqha1011.herald_backend.notification.NotificationRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationService;
 import io.github.tqha1011.herald_backend.notification.NotificationStatus;
 import io.github.tqha1011.herald_backend.notification.Priority;
+import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
 
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest
@@ -45,6 +49,12 @@ class NotificationApiTest {
 
 	@Autowired
 	NotificationRepository notifications;
+
+	@Autowired
+	DeliveryAttemptRepository attempts;
+
+	@Autowired
+	ProviderChannelRepository providerChannels;
 
 	private static String body(String recipient) {
 		return """
@@ -147,5 +157,47 @@ class NotificationApiTest {
 
 		assertThat(results).extracting(Notification::getPublicId).containsOnly(results.getFirst().getPublicId());
 		assertThat(notifications.findAll().stream().filter(n -> n.getClientId().equals(client))).hasSize(1);
+	}
+
+	@Test
+	void getReturnsStateAndAttemptsOldestFirst() throws Exception {
+		Notification n = service.create(new NewNotification("api-" + UUID.randomUUID(), "get-1", Channel.SMS,
+				Priority.TXN, "+84901234567", new NotificationPayload("hello", null), null));
+		Long integration = providerChannels.findByProviderNameAndChannel("primary", Channel.SMS).orElseThrow().getId();
+		// Saved out of order on purpose: the response must sort by attempt number.
+		attempts.create(n.getId(), 2, integration, AttemptOutcome.OK, 40, null);
+		attempts.create(n.getId(), 1, integration, AttemptOutcome.TIMEOUT, 2000, "TIMEOUT");
+
+		mvc.perform(get("/v1/notifications/{id}", n.getPublicId()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(n.getPublicId().toString()))
+				.andExpect(jsonPath("$.status").value("QUEUED"))
+				.andExpect(jsonPath("$.channel").value("SMS"))
+				.andExpect(jsonPath("$.attempts.length()").value(2))
+				.andExpect(jsonPath("$.attempts[0].attemptNo").value(1))
+				.andExpect(jsonPath("$.attempts[0].outcome").value("TIMEOUT"))
+				.andExpect(jsonPath("$.attempts[0].errorCode").value("TIMEOUT"))
+				.andExpect(jsonPath("$.attempts[1].outcome").value("OK"))
+				.andExpect(jsonPath("$.recipient").doesNotExist());
+	}
+
+	@Test
+	void getWithNoAttemptsReturnsAnEmptyList() throws Exception {
+		Notification n = service.create(new NewNotification("api-" + UUID.randomUUID(), "get-2", Channel.SMS,
+				Priority.TXN, "+84901234567", new NotificationPayload("hello", null), null));
+
+		mvc.perform(get("/v1/notifications/{id}", n.getPublicId()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.attempts.length()").value(0));
+	}
+
+	@Test
+	void getUnknownIdIsNotFound() throws Exception {
+		mvc.perform(get("/v1/notifications/{id}", UUID.randomUUID())).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void getMalformedIdIsABadRequest() throws Exception {
+		mvc.perform(get("/v1/notifications/not-a-uuid")).andExpect(status().isBadRequest());
 	}
 }
