@@ -2,6 +2,7 @@ package io.github.tqha1011.herald_backend.notification;
 
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.UUID;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ public class NotificationService {
 
 	private final NotificationRepository notifications;
 	private final OutboxRepository outbox;
+	private final DeliveryAttemptRepository attempts;
 	private final TransactionTemplate tx;
 
 	/**
@@ -46,6 +48,18 @@ public class NotificationService {
 					.map(winner -> replay(winner, hash))
 					.orElseThrow(() -> e);
 		}
+	}
+
+	/**
+	 * One query for the notification, one for all its attempts (not one per attempt).
+	 *
+	 * @throws NotificationNotFoundException unknown public id
+	 */
+	public NotificationView view(UUID publicId) {
+		Notification notification = notifications.findByPublicId(publicId)
+				.orElseThrow(() -> new NotificationNotFoundException(publicId));
+		return new NotificationView(notification,
+				attempts.findByNotificationIdOrderByAttemptNoAsc(notification.getId()));
 	}
 
 	private Notification insert(NewNotification request, byte[] hash) {
