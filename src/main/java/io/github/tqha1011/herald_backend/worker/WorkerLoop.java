@@ -50,6 +50,10 @@ class WorkerLoop implements SmartLifecycle {
 		running = false;
 		try {
 			thread.join(STOP_TIMEOUT);
+			// Here, not at bean destruction: Redis and the database are still up to finish and ack.
+			if (!worker.awaitIdle(STOP_TIMEOUT)) {
+				log.warn("Stopping with entries still in flight; they stay pending");
+			}
 		}
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();

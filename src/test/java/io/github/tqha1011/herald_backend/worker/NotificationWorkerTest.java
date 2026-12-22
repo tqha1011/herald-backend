@@ -2,6 +2,7 @@ package io.github.tqha1011.herald_backend.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -88,8 +89,14 @@ class NotificationWorkerTest {
 	private void deliver(Notification n) {
 		relay.publishBatch();
 		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
-			worker.processBatch();
+			processOnce();
 		}
+	}
+
+	/** One read, then wait for the entries it started. */
+	private void processOnce() {
+		worker.processBatch();
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10))).isTrue();
 	}
 
 	private Notification reload(Notification n) {
@@ -181,7 +188,7 @@ class NotificationWorkerTest {
 
 		deliver(n);
 		relay.publishBatch();
-		worker.processBatch();
+		processOnce();
 
 		assertThat(attemptsOf(n)).hasSize(1);
 		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);

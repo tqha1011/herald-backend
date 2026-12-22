@@ -14,10 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
-import org.springframework.data.redis.connection.stream.Consumer;
-import org.springframework.data.redis.connection.stream.ReadOffset;
-import org.springframework.data.redis.connection.stream.StreamOffset;
-import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.connection.stream.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,7 +23,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Phase 1 worker: polls the outbox, calls the provider, records the attempt and the new state.
@@ -60,9 +62,18 @@ public class NotificationWorker {
     private final StringRedisTemplate redisTemplate;
     private final WorkerProperties workerProperties;
 
+    /** Lives as long as the worker; {@link #permits} bounds how much runs on it. */
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private Semaphore permits;
+
     /** Each stream gets its own group of this name. Runs before the first scheduled read. */
     @PostConstruct
-    void createGroups() {
+    void init() {
+        permits = new Semaphore(workerProperties.concurrency());
+        createGroups();
+    }
+
+    private void createGroups() {
         for (StreamName stream : StreamName.values()) {
             try {
                 // From "0" so entries published before the first worker started are still delivered.
@@ -77,7 +88,10 @@ public class NotificationWorker {
         }
     }
 
-    /** One read from the streams. Called in a loop by {@link WorkerLoop}; tests call it directly. */
+    /**
+     * One read from the streams; each entry is handled on its own virtual thread. Returns once all are
+     * started, not finished. Called in a loop by {@link WorkerLoop}; tests call it directly.
+     */
     public void processBatch() {
         @SuppressWarnings("unchecked")
         StreamOffset<String>[] offsets = workerProperties.streams().stream()
@@ -88,15 +102,41 @@ public class NotificationWorker {
                 StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
                 offsets);
         for (var record : records) {
-            try {
-                Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
-                claim(notificationId).ifPresent(this::dispatch);
-                // Also for a null item: there is nothing left to do with this entry.
-                redisTemplate.opsForStream().acknowledge(GROUP, record);
-            } catch (RuntimeException e) {
-                // One bad entry must not abandon the rest. Not acknowledged, so it stays pending.
-                log.error("Entry {} of {} could not be processed", record.getId(), record.getStream(), e);
+            // Blocks while every permit is taken, which also stops the next read.
+            permits.acquireUninterruptibly();
+            executor.submit(() -> {
+                try {
+                    handle(record);
+                } finally {
+                    permits.release();
+                }
+            });
+        }
+    }
+
+    /** Waits until no entry is in flight. False if that took longer than {@code timeout}. */
+    boolean awaitIdle(Duration timeout) {
+        try {
+            if (!permits.tryAcquire(workerProperties.concurrency(), timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                return false;
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        permits.release(workerProperties.concurrency());
+        return true;
+    }
+
+    private void handle(MapRecord<String,Object, Object> record) {
+        try {
+            Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
+            claim(notificationId).ifPresent(this::dispatch);
+            // Also for a null item: there is nothing left to do with this entry.
+            redisTemplate.opsForStream().acknowledge(GROUP, record);
+        } catch (RuntimeException e) {
+            // One bad entry must not abandon the rest. Not acknowledged, so it stays pending.
+            log.error("Entry {} of {} could not be processed", record.getId(), record.getStream(), e);
         }
     }
 
