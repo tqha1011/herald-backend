@@ -5,6 +5,9 @@ spring:
     hibernate:
       ddl-auto: validate
     open-in-view: false
+  data:
+    redis:
+      password: ${REDIS_PASSWORD:secret}
 
   threads:
     virtual:
