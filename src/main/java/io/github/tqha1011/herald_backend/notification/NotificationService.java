@@ -10,6 +10,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
+import io.github.tqha1011.herald_backend.queue.StreamName;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -75,7 +76,7 @@ public class NotificationService {
 				.build());
 		outbox.save(OutboxEntry.builder()
 				.notificationId(saved.getId())
-				.stream("notif:" + request.priority().name().toLowerCase())
+				.stream(StreamName.of(request.priority()).key())
 				.build());
 		return saved;
 	}
