@@ -1,5 +1,6 @@
 package io.github.tqha1011.herald_backend.worker;
 
+import io.github.tqha1011.herald_backend.queue.StreamName;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -7,10 +8,12 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * Runs the worker on its own thread. A blocking stream read must not sit on the scheduler thread,
+ * Runs the worker with one thread per stream, so a full lane never stops the others from being read. A blocking stream read must not sit on the scheduler thread,
  * which fixed-delay jobs such as the outbox relay share.
  */
 @Component
@@ -23,37 +26,47 @@ class WorkerLoop implements SmartLifecycle {
 	private static final Duration STOP_TIMEOUT = Duration.ofSeconds(10);
 
 	private final NotificationWorker worker;
+	private final WorkerProperties workerProperties;
+	private final List<Thread> threads = new ArrayList<>();
 	private volatile boolean running;
-	private Thread thread;
 
 	@Override
 	public void start() {
 		running = true;
-		thread = Thread.ofVirtual().name("worker-loop").start(this::run);
+		for (StreamName stream : workerProperties.streams()) {
+			threads.add(Thread.ofVirtual()
+					.name("worker-" + stream.name().toLowerCase())
+					.start(() -> run(stream)));
+		}
 	}
 
-	private void run() {
+	private void run(StreamName stream) {
 		while (running) {
 			try {
-				worker.processBatch();
+				worker.processBatch(stream);
 			}
 			catch (RuntimeException e) {
-				log.error("Worker loop failed, retrying in {}", ERROR_BACKOFF, e);
+				log.error("Worker for {} failed, retrying in {}", stream.key(), ERROR_BACKOFF, e);
 				LockSupport.parkNanos(ERROR_BACKOFF.toNanos());
 			}
 		}
 	}
 
-	/** No interrupt: the batch in progress finishes, and a blocked read returns within its timeout. */
+	/** No interrupt: batches in progress finish, and a blocked read returns within its timeout. */
 	@Override
 	public void stop() {
 		running = false;
 		try {
-			thread.join(STOP_TIMEOUT);
-			// Here, not at bean destruction: Redis and the database are still up to finish and ack.
-			if (!worker.awaitIdle(STOP_TIMEOUT)) {
-				log.warn("Stopping with entries still in flight; they stay pending");
+			for (Thread thread : threads) {
+				thread.join(STOP_TIMEOUT);
 			}
+			// Here, not at bean destruction: Redis and the database are still up to finish and ack.
+			for (StreamName stream : workerProperties.streams()) {
+				if (!worker.awaitIdle(STOP_TIMEOUT, stream)) {
+					log.warn("Stopping with entries of {} still in flight; they stay pending", stream.key());
+				}
+			}
+			threads.clear();
 		}
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();

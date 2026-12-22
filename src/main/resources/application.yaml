@@ -27,5 +27,8 @@ herald:
     enabled: true
     streams: OTP, TXN, MARKETING
     consumer: w1
-    concurrency: 30
+    concurrency:
+      OTP: 10
+      TXN: 24
+      MARKETING: 6
 

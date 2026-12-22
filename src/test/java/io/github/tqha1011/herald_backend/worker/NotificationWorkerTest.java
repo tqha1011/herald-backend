@@ -28,6 +28,7 @@ import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRelay;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient;
+import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
 
 /**
@@ -95,8 +96,8 @@ class NotificationWorkerTest {
 
 	/** One read, then wait for the entries it started. */
 	private void processOnce() {
-		worker.processBatch();
-		assertThat(worker.awaitIdle(Duration.ofSeconds(10))).isTrue();
+		worker.processBatch(StreamName.TXN);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
 	}
 
 	private Notification reload(Notification n) {

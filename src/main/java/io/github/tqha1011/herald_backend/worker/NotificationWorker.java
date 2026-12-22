@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -64,12 +65,14 @@ public class NotificationWorker {
 
     /** Lives as long as the worker; {@link #permits} bounds how much runs on it. */
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    private Semaphore permits;
+    private final Map<StreamName, Semaphore> permits = new EnumMap<>(StreamName.class);
 
     /** Each stream gets its own group of this name. Runs before the first scheduled read. */
     @PostConstruct
     void init() {
-        permits = new Semaphore(workerProperties.concurrency());
+        for (StreamName stream : workerProperties.streams()) {
+            permits.put(stream, new Semaphore(workerProperties.concurrency().get(stream)));
+        }
         createGroups();
     }
 
@@ -89,42 +92,45 @@ public class NotificationWorker {
     }
 
     /**
-     * One read from the streams; each entry is handled on its own virtual thread. Returns once all are
-     * started, not finished. Called in a loop by {@link WorkerLoop}; tests call it directly.
+     * One read from one stream; each entry is handled on its own virtual thread. Returns once all are
+     * started, not finished. Called in a loop by {@link WorkerLoop}, one thread per stream; only that
+     * thread takes this stream's permits.
      */
-    public void processBatch() {
-        @SuppressWarnings("unchecked")
-        StreamOffset<String>[] offsets = workerProperties.streams().stream()
-                .map(stream -> StreamOffset.create(stream.key(), ReadOffset.lastConsumed()))
-                .toArray(StreamOffset[]::new);
+    public void processBatch(StreamName stream) {
+        Semaphore seats = permits.get(stream);
+        // Wait for a free seat, then read no more than can start right away.
+        seats.acquireUninterruptibly();
+        seats.release();
+
         var records = redisTemplate.opsForStream().read(
                 Consumer.from(GROUP, workerProperties.consumer()),
-                StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
-                offsets);
+                StreamReadOptions.empty().count(seats.availablePermits()).block(Duration.ofSeconds(2)),
+                StreamOffset.create(stream.key(), ReadOffset.lastConsumed()));
         for (var record : records) {
-            // Blocks while every permit is taken, which also stops the next read.
-            permits.acquireUninterruptibly();
+            seats.acquireUninterruptibly();
             executor.submit(() -> {
                 try {
                     handle(record);
                 } finally {
-                    permits.release();
+                    seats.release();
                 }
             });
         }
     }
 
     /** Waits until no entry is in flight. False if that took longer than {@code timeout}. */
-    boolean awaitIdle(Duration timeout) {
+    boolean awaitIdle(Duration timeout, StreamName streamName) {
+        var semaphore = permits.get(streamName);
+        var permitsConcurrency = workerProperties.concurrency().get(streamName);
         try {
-            if (!permits.tryAcquire(workerProperties.concurrency(), timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+            if (!semaphore.tryAcquire(permitsConcurrency, timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 return false;
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
         }
-        permits.release(workerProperties.concurrency());
+        semaphore.release(permitsConcurrency);
         return true;
     }
 
