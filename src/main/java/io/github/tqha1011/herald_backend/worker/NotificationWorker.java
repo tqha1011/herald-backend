@@ -58,6 +58,7 @@ public class NotificationWorker {
     private final ProviderChannelRepository providerChannelRepository;
     private final ProviderProperties properties;
     private final StringRedisTemplate redisTemplate;
+    private final WorkerProperties workerProperties;
 
     /** Each stream gets its own group of this name. Runs before the first scheduled read. */
     @PostConstruct
@@ -78,12 +79,14 @@ public class NotificationWorker {
 
     /** One read from the streams. Called in a loop by {@link WorkerLoop}; tests call it directly. */
     public void processBatch() {
+        @SuppressWarnings("unchecked")
+        StreamOffset<String>[] offsets = workerProperties.streams().stream()
+                .map(stream -> StreamOffset.create(stream.key(), ReadOffset.lastConsumed()))
+                .toArray(StreamOffset[]::new);
         var records = redisTemplate.opsForStream().read(
-                Consumer.from(GROUP, "w1"),
+                Consumer.from(GROUP, workerProperties.consumer()),
                 StreamReadOptions.empty().count(10).block(Duration.ofSeconds(2)),
-                StreamOffset.create(StreamName.OTP.key(), ReadOffset.lastConsumed()),
-                StreamOffset.create(StreamName.TXN.key(), ReadOffset.lastConsumed()),
-                StreamOffset.create(StreamName.MARKETING.key(), ReadOffset.lastConsumed()));
+                offsets);
         for (var record : records) {
             try {
                 Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
