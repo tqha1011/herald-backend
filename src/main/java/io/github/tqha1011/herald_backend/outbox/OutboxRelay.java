@@ -19,7 +19,8 @@ public class OutboxRelay {
 
     private static final int BATCH_SIZE = 50;
 
-    void publishBatch(){
+    @Scheduled(fixedDelay = 1000)
+    public void publishBatch(){
         List<OutboxEntry> batch;
         do{
             batch = transactionTemplate.execute(tx -> {
