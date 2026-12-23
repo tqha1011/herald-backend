@@ -63,11 +63,4 @@ public interface DispatchRepository extends Repository<OutboxEntry, Long> {
             where n.id = :id
             """)
     Optional<DispatchItem> findByNotificationId(@Param("id") Long notificationId);
-
-    @Modifying
-    @Query("""
-            update OutboxEntry o 
-                        set o.publishedAt = :now
-                        where o.id in :outboxIds""")
-    void markOutboxSent(@Param("outboxIds") List<Long> outboxIds, @Param("now") Instant now);
 }

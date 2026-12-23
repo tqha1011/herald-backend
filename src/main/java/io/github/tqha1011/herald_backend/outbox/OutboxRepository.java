@@ -15,6 +15,7 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
                 select id
                     from outbox
                     where published_at is null
+                                and stream = :stream
                     order by id
                     limit :limit
                     for update skip locked
@@ -26,6 +27,7 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
                 returning o.*
             """, nativeQuery = true)
     List<OutboxEntry> findNotPublishedAndMark(
+            @Param("stream") String stream,
             @Param("limit") int limit,
             @Param("now") Instant now
     );

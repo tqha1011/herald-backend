@@ -88,7 +88,7 @@ class NotificationWorkerTest {
 	 * shared with other tests, so one batch may not get that far.
 	 */
 	private void deliver(Notification n) {
-		relay.publishBatch();
+		relay.publishBatch(StreamName.TXN.key());
 		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
 			processOnce();
 		}
@@ -188,7 +188,7 @@ class NotificationWorkerTest {
 		Notification n = enqueue("+84901234567", null, 0);
 
 		deliver(n);
-		relay.publishBatch();
+		relay.publishBatch(StreamName.TXN.key());
 		processOnce();
 
 		assertThat(attemptsOf(n)).hasSize(1);

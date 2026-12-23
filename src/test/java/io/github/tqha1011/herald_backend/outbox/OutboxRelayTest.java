@@ -51,8 +51,8 @@ class OutboxRelayTest {
 				.stream(StreamName.TXN.key())
 				.build());
 
-		relay.publishBatch();
-		relay.publishBatch();
+		relay.publishBatch(StreamName.TXN.key());
+		relay.publishBatch(StreamName.TXN.key());
 
 		assertThat(outbox.findById(row.getId()).orElseThrow().getPublishedAt()).isNotNull();
 		assertThat(redis.opsForStream().range(StreamName.TXN.key(), Range.unbounded()))
