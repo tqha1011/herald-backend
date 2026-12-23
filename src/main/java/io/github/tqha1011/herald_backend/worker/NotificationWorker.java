@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -219,10 +220,13 @@ public class NotificationWorker {
         });
     }
 
-    /** {@code maxRetries} caps the total number of calls per notification. Phase 3 adds full jitter. */
+    /**
+     * Full jitter: a random wait between 0 and the exponential delay, so calls that failed together do
+     * not come back together. {@code maxRetries} caps the total number of calls per notification.
+     */
     private Duration retryDelay(int attemptNo) {
         long ms = (long) properties.retryDelayMs() << Math.min(attemptNo - 1, 20);
-        return Duration.ofMillis(Math.min(ms, MAX_RETRY_DELAY_MS));
+        return Duration.ofMillis(ThreadLocalRandom.current().nextLong(Math.min(ms, MAX_RETRY_DELAY_MS) + 1));
     }
 
     private static String describe(Outcome outcome) {
