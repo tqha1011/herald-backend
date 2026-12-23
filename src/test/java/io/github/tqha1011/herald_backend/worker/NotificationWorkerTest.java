@@ -2,6 +2,7 @@ package io.github.tqha1011.herald_backend.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -24,8 +25,10 @@ import io.github.tqha1011.herald_backend.notification.NotificationRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationStatus;
 import io.github.tqha1011.herald_backend.notification.Priority;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
+import io.github.tqha1011.herald_backend.outbox.OutboxRelay;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient;
+import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
 
 /**
@@ -38,6 +41,9 @@ class NotificationWorkerTest {
 
 	@Autowired
 	NotificationWorker worker;
+
+	@Autowired
+	OutboxRelay relay;
 
 	@Autowired
 	SimProviderClient sim;
@@ -77,6 +83,23 @@ class NotificationWorkerTest {
 		return n;
 	}
 
+	/**
+	 * Relays the outbox, then runs the worker until it has reached this notification. The streams are
+	 * shared with other tests, so one batch may not get that far.
+	 */
+	private void deliver(Notification n) {
+		relay.publishBatch();
+		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
+			processOnce();
+		}
+	}
+
+	/** One read, then wait for the entries it started. */
+	private void processOnce() {
+		worker.processBatch(StreamName.TXN);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
+	}
+
 	private Notification reload(Notification n) {
 		return notifications.findById(n.getId()).orElseThrow();
 	}
@@ -89,7 +112,7 @@ class NotificationWorkerTest {
 	void okIsSentAndRecordedAsAttemptOne() {
 		Notification n = enqueue("+84901234567", null, 0);
 
-		worker.processBatch();
+		deliver(n);
 
 		Notification done = reload(n);
 		assertThat(done.getStatus()).isEqualTo(NotificationStatus.SENT);
@@ -109,7 +132,7 @@ class NotificationWorkerTest {
 		sim.configure(new Config(0, 1, 0, 1000));
 		Notification n = enqueue("+84901234567", null, 0);
 
-		worker.processBatch();
+		deliver(n);
 
 		Notification waiting = reload(n);
 		assertThat(waiting.getStatus()).isEqualTo(NotificationStatus.RETRY_WAIT);
@@ -126,7 +149,7 @@ class NotificationWorkerTest {
 	void rejectionIsPermanent() {
 		Notification n = enqueue(" ", null, 0);
 
-		worker.processBatch();
+		deliver(n);
 
 		Notification dead = reload(n);
 		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
@@ -141,7 +164,7 @@ class NotificationWorkerTest {
 		// maxRetries is 3 in application.yaml, and two attempts were already used.
 		Notification n = enqueue("+84901234567", null, 2);
 
-		worker.processBatch();
+		deliver(n);
 
 		Notification dead = reload(n);
 		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
@@ -153,7 +176,7 @@ class NotificationWorkerTest {
 	void expiredNotificationIsNeverSent() {
 		Notification n = enqueue("+84901234567", Instant.now().minusSeconds(5), 0);
 
-		worker.processBatch();
+		deliver(n);
 
 		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.EXPIRED);
 		assertThat(attemptsOf(n)).isEmpty();
@@ -164,8 +187,9 @@ class NotificationWorkerTest {
 	void outboxRowIsTakenSoNothingIsSentTwice() {
 		Notification n = enqueue("+84901234567", null, 0);
 
-		worker.processBatch();
-		worker.processBatch();
+		deliver(n);
+		relay.publishBatch();
+		processOnce();
 
 		assertThat(attemptsOf(n)).hasSize(1);
 		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);

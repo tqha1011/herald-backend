@@ -8,16 +8,28 @@ import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
 import io.github.tqha1011.herald_backend.provider.ProviderClient;
 import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
+import io.github.tqha1011.herald_backend.queue.StreamName;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.core.NestedExceptionUtils;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.connection.stream.*;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Phase 1 worker: polls the outbox, calls the provider, records the attempt and the new state.
@@ -37,9 +49,9 @@ import java.util.List;
 @Slf4j
 public class NotificationWorker {
 
-    private static final int BATCH_SIZE = 50;
     private static final Duration LEASE = Duration.ofSeconds(30);
     private static final long MAX_RETRY_DELAY_MS = 60_000;
+    private static final String GROUP = "workers";
 
     private final DispatchRepository dispatchRepository;
     private final ProviderClient providerClient;
@@ -48,53 +60,110 @@ public class NotificationWorker {
     private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final ProviderChannelRepository providerChannelRepository;
     private final ProviderProperties properties;
+    private final StringRedisTemplate redisTemplate;
+    private final WorkerProperties workerProperties;
 
-    /** Only scheduled when {@code herald.worker.enabled=true}; see SchedulingConfig. */
-    @Scheduled(fixedDelay = 1000)
-    public void processBatch() {
-        Claim claim;
-        do {
-            claim = claimBatch();
-            for (DispatchItem item : claim.items()) {
-                try {
-                    dispatch(item);
-                } catch (RuntimeException e) {
-                    // One bad notification must not abandon the rest of the batch. It stays in SENDING
-                    // and its lease runs out.
-                    log.error("Notification {} could not be dispatched", item.notificationId(), e);
+    /** Lives as long as the worker; {@link #permits} bounds how much runs on it. */
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private final Map<StreamName, Semaphore> permits = new EnumMap<>(StreamName.class);
+
+    /** Each stream gets its own group of this name. Runs before the first scheduled read. */
+    @PostConstruct
+    void init() {
+        for (StreamName stream : workerProperties.streams()) {
+            permits.put(stream, new Semaphore(workerProperties.concurrency().get(stream)));
+        }
+        createGroups();
+    }
+
+    private void createGroups() {
+        for (StreamName stream : StreamName.values()) {
+            try {
+                // From "0" so entries published before the first worker started are still delivered.
+                // Also creates the stream when it does not exist yet.
+                redisTemplate.opsForStream().createGroup(stream.key(), ReadOffset.from("0"), GROUP);
+            } catch (DataAccessException e) {
+                String cause = NestedExceptionUtils.getMostSpecificCause(e).getMessage();
+                if (cause == null || !cause.contains("BUSYGROUP")) {
+                    throw e;
                 }
             }
-        } while (claim.fetched() == BATCH_SIZE);
+        }
     }
 
-    /** What one claim transaction returned: rows fetched, and the notifications this worker now owns. */
-    private record Claim(int fetched, List<DispatchItem> items) {
+    /**
+     * One read from one stream; each entry is handled on its own virtual thread. Returns once all are
+     * started, not finished. Called in a loop by {@link WorkerLoop}, one thread per stream; only that
+     * thread takes this stream's permits.
+     */
+    public void processBatch(StreamName stream) {
+        Semaphore seats = permits.get(stream);
+        // Wait for a free seat, then read no more than can start right away.
+        seats.acquireUninterruptibly();
+        seats.release();
+
+        var records = redisTemplate.opsForStream().read(
+                Consumer.from(GROUP, workerProperties.consumer()),
+                StreamReadOptions.empty().count(seats.availablePermits()).block(Duration.ofSeconds(2)),
+                StreamOffset.create(stream.key(), ReadOffset.lastConsumed()));
+        for (var record : records) {
+            seats.acquireUninterruptibly();
+            executor.submit(() -> {
+                try {
+                    handle(record);
+                } finally {
+                    seats.release();
+                }
+            });
+        }
     }
 
-    private Claim claimBatch() {
+    /** Waits until no entry is in flight. False if that took longer than {@code timeout}. */
+    boolean awaitIdle(Duration timeout, StreamName streamName) {
+        var semaphore = permits.get(streamName);
+        var permitsConcurrency = workerProperties.concurrency().get(streamName);
+        try {
+            if (!semaphore.tryAcquire(permitsConcurrency, timeout.toMillis(), TimeUnit.MILLISECONDS)) {
+                return false;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        semaphore.release(permitsConcurrency);
+        return true;
+    }
+
+    private void handle(MapRecord<String,Object, Object> record) {
+        try {
+            Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
+            claim(notificationId).ifPresent(this::dispatch);
+            // Also for a null item: there is nothing left to do with this entry.
+            redisTemplate.opsForStream().acknowledge(GROUP, record);
+        } catch (RuntimeException e) {
+            // One bad entry must not abandon the rest. Not acknowledged, so it stays pending.
+            log.error("Entry {} of {} could not be processed", record.getId(), record.getStream(), e);
+        }
+    }
+
+    /**
+     * Takes one notification for sending. Empty means it is not ours to send (a duplicate entry, or
+     * already handled). Claims before reading, so the row lock taken by the UPDATE guarantees the
+     * item carries this attempt's number.
+     */
+    private Optional<DispatchItem> claim(Long notificationId) {
         return transactionTemplate.execute(tx -> {
             Instant now = Instant.now();
-            List<DispatchItem> fetched = dispatchRepository.findUnpublished(BATCH_SIZE);
-            if (fetched.isEmpty()) {
-                return new Claim(0, List.of());
+            if (notificationRepository.claimForSending(notificationId, now, now.plus(LEASE)) == 0) {
+                return Optional.empty();
             }
-
-            dispatchRepository.markOutboxSent(fetched.stream().map(DispatchItem::outboxId).toList(), now);
-
-            // Only notifications whose update touched a row are ours; the others changed state already.
-            List<DispatchItem> owned = new ArrayList<>();
-            for (DispatchItem item : fetched) {
-                if (notificationRepository.claimForSending(item.notificationId(), now, now.plus(LEASE)) == 1) {
-                    owned.add(item);
-                }
-            }
-            return new Claim(fetched.size(), owned);
+            return dispatchRepository.findByNotificationId(notificationId);
         });
     }
 
     private void dispatch(DispatchItem item) {
-        // item.attemptCount() was read before the claim incremented it, so this call is the next one.
-        int attemptNo = item.attemptCount() + 1;
+        // Read after the claim incremented it, so it already counts this call.
+        int attemptNo = item.attemptCount();
 
         if (item.expiresAt() != null && !item.expiresAt().isAfter(Instant.now())) {
             // A code that arrives after it expired is worse than none, so no provider call and no attempt row.

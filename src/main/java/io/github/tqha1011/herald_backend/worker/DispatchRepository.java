@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Read-only queue view for workers: unpublished outbox rows joined with their notification.
@@ -53,6 +54,15 @@ public interface DispatchRepository extends Repository<OutboxEntry, Long> {
             order by o.id
             """)
     List<DispatchItem> loadItems(@Param("ids") List<Long> ids);
+
+    /** The data needed to send one notification. Call after claiming it. */
+    @Query("""
+            select new io.github.tqha1011.herald_backend.worker.DispatchItem(
+                n.id, n.publicId, n.channel, n.recipient, n.payload, n.attemptCount, n.expiresAt)
+            from Notification n
+            where n.id = :id
+            """)
+    Optional<DispatchItem> findByNotificationId(@Param("id") Long notificationId);
 
     @Modifying
     @Query("""

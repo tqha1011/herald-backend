@@ -25,4 +25,10 @@ herald:
     read-timeout-ms: 2000
   worker:
     enabled: true
+    streams: OTP, TXN, MARKETING
+    consumer: w1
+    concurrency:
+      OTP: 10
+      TXN: 24
+      MARKETING: 6
 
