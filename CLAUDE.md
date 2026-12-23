@@ -41,7 +41,7 @@ Key rules from the specs that span multiple files:
 - `notifications.payload` is jsonb mapped to the `NotificationPayload(body, subject)` record (subject is email-only and nullable). Put channel-specific content there, not in new columns.
 - Enum-like columns are `text` + `CHECK`, not PG enum types, and mapped with `@Enumerated(EnumType.STRING)`.
 - Entities reference other entities by plain id (e.g. `DeliveryAttempt.notificationId`, `providerId`), not `@ManyToOne`. They use Lombok `@Getter` + `@Builder` with a protected no-args constructor.
-- `V1__init.sql` is still being edited in place (pre-release, no deployed DB). After changing it, drop the local compose Postgres volume or Flyway reports a checksum mismatch.
+- Every DB change gets a new migration (`V<n>__description.sql`). Never edit an existing one.
 - `SchemaMigrationTest` boots the real context on Testcontainers Postgres with `ddl-auto=validate`; if an entity and the migration disagree, the context fails to start. Add new entities to it.
 
 ## Configuration
