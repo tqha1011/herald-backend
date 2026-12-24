@@ -48,7 +48,8 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
             update Notification n
             set n.status = NotificationStatus.SENDING, n.leaseUntil = :leaseUntil,
                 n.attemptCount = n.attemptCount + 1, n.updatedAt = :now
-            where n.id = :id and n.status in (NotificationStatus.QUEUED, NotificationStatus.RETRY_WAIT)""")
+            where n.id = :id and (n.status in (NotificationStatus.QUEUED, NotificationStatus.RETRY_WAIT)
+                        or (n.status = NotificationStatus.SENDING and n.leaseUntil < :now))""")
     int claimForSending(@Param("id") Long id, @Param("now") Instant now, @Param("leaseUntil") Instant leaseUntil);
 
     @Modifying

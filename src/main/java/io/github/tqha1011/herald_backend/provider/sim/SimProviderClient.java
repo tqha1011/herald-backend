@@ -27,12 +27,16 @@ import java.util.concurrent.atomic.LongAdder;
 public class SimProviderClient implements ProviderClient {
 
     /** Runtime-tunable behaviour. Rates are 0..1; timeout and error are checked in that order. */
-    public record Config(int latencyMs, double errorRate, double timeoutRate, int rateLimitPerSec) {
+    public record Config(int latencyMs, double errorRate, double timeoutRate, int rateLimitPerSec,
+                         boolean dedupe) {
     }
 
     private final ProviderProperties properties;
 
     private final ConcurrentHashMap<UUID, LongAdder> ledger = new ConcurrentHashMap<>();
+
+    /** How many times each message really went out to its recipient. More than 1 is a duplicate. */
+    private final ConcurrentHashMap<UUID, LongAdder> delivered = new ConcurrentHashMap<>();
 
     // null until someone tunes the simulator at runtime; then it wins over the properties.
     private volatile Config override;
@@ -58,6 +62,12 @@ public class SimProviderClient implements ProviderClient {
             return new Outcome(AttemptOutcome.RATE_LIMITED, 0, "rate limit exceeded", "RATE_LIMITED");
         }
 
+        if(c.dedupe && delivered.containsKey(request.requestId())){
+            // provider has already accepted this request id, so it is a duplicate.
+            // This is not an error, but the caller should not expect a second delivery.
+            return new Outcome(AttemptOutcome.OK, 0 , null,null);
+        }
+
         try {
             Thread.sleep(c.latencyMs());
         } catch (InterruptedException e) {
@@ -67,11 +77,14 @@ public class SimProviderClient implements ProviderClient {
 
         double roll = ThreadLocalRandom.current().nextDouble();
         if (roll < c.timeoutRate()) {
+            // Sent, but the answer never comes back: the case a retry would duplicate.
+            deliver(request.requestId());
             return new Outcome(AttemptOutcome.TIMEOUT, c.latencyMs(), "no response", "TIMEOUT");
         }
         if (roll < c.timeoutRate() + c.errorRate()) {
             return new Outcome(AttemptOutcome.ERROR, c.latencyMs(), "simulated failure", "SIM_ERROR");
         }
+        deliver(request.requestId());
         return new Outcome(AttemptOutcome.OK, c.latencyMs(), null, null);
     }
 
@@ -88,7 +101,8 @@ public class SimProviderClient implements ProviderClient {
                 properties.latencyMs(),
                 0,
                 properties.rateTimeout().doubleValue(),
-                Math.max(1, properties.rateLimitPerMinute() / 60));
+                Math.max(1, properties.rateLimitPerMinute() / 60),
+                true);
     }
 
     /** How many times each request id reached this provider. */
@@ -98,8 +112,20 @@ public class SimProviderClient implements ProviderClient {
         return snapshot;
     }
 
+    /** How many times each request id was really sent on. */
+    public Map<UUID, Long> delivered() {
+        Map<UUID, Long> snapshot = new HashMap<>();
+        delivered.forEach((id, count) -> snapshot.put(id, count.sum()));
+        return snapshot;
+    }
+
     public void resetLedger() {
         ledger.clear();
+        delivered.clear();
+    }
+
+    private void deliver(UUID requestId) {
+        delivered.computeIfAbsent(requestId, id -> new LongAdder()).increment();
     }
 
     private synchronized boolean allow(int limitPerSec) {

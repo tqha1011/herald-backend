@@ -24,6 +24,7 @@ class WorkerLoop implements SmartLifecycle {
 
 	private static final Duration ERROR_BACKOFF = Duration.ofSeconds(1);
 	private static final Duration STOP_TIMEOUT = Duration.ofSeconds(10);
+	private static final Duration RECLAIM_EVERY = Duration.ofSeconds(30);
 
 	private final NotificationWorker worker;
 	private final WorkerProperties workerProperties;
@@ -41,8 +42,13 @@ class WorkerLoop implements SmartLifecycle {
 	}
 
 	private void run(StreamName stream) {
+		long nextReclaim = System.nanoTime();
 		while (running) {
 			try {
+				if(System.nanoTime() - nextReclaim >= 0){
+					worker.reclaimStale(stream);
+					nextReclaim = System.nanoTime() + RECLAIM_EVERY.toNanos();
+				}
 				worker.processBatch(stream);
 			}
 			catch (RuntimeException e) {

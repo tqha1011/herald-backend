@@ -13,6 +13,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.RedisStreamCommands.XClaimOptions;
+import org.springframework.data.redis.connection.stream.Consumer;
+import org.springframework.data.redis.connection.stream.ReadOffset;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
@@ -57,9 +65,15 @@ class NotificationWorkerTest {
 	@Autowired
 	DeliveryAttemptRepository attempts;
 
+	@Autowired
+	StringRedisTemplate redis;
+
+	@Autowired
+	TransactionTemplate tx;
+
 	@BeforeEach
 	void healthyProvider() {
-		sim.configure(new Config(0, 0, 0, 1000));
+		sim.configure(new Config(0, 0, 0, 1000, false));
 	}
 
 	@AfterEach
@@ -105,6 +119,15 @@ class NotificationWorkerTest {
 		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
 	}
 
+	/** Leaves the row as a worker that died mid-send would: SENDING, attempt 1, with this lease. */
+	private void claimAndAbandon(Notification n, Instant leaseUntil) {
+		assertThat(claim(n, leaseUntil)).isEqualTo(1);
+	}
+
+	private int claim(Notification n, Instant leaseUntil) {
+		return tx.execute(s -> notifications.claimForSending(n.getId(), Instant.now(), leaseUntil));
+	}
+
 	private Notification reload(Notification n) {
 		return notifications.findById(n.getId()).orElseThrow();
 	}
@@ -142,7 +165,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void transientFailureWaitsForRetry() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		Notification n = enqueue("+84901234567", null, 0);
 
 		deliver(n);
@@ -175,7 +198,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void lastAllowedAttemptFailingIsDead() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		// maxRetries is 3 in application.yaml, and two attempts were already used.
 		Notification n = enqueue("+84901234567", null, 2);
 
@@ -190,7 +213,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void replayedNotificationGetsAFreshRetryBudget() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		// Three attempts used before the replay: this is the first of the new budget, not the fourth.
 		Notification n = enqueue("+84901234567", null, 3, 3);
 
@@ -222,5 +245,76 @@ class NotificationWorkerTest {
 
 		assertThat(attemptsOf(n)).hasSize(1);
 		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);
+	}
+
+	@Test
+	void expiredLeaseIsTakenOverAndSent() {
+		Notification n = enqueue("+84901234567", null, 0);
+		claimAndAbandon(n, Instant.now().minusSeconds(1));
+
+		relay.publishBatch(StreamName.TXN.key());
+		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.SENDING; i++) {
+			processOnce();
+		}
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENT);
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(2));
+	}
+
+	@Test
+	void claimNeverReachesPastItsOwnNotification() {
+		Notification sent = enqueue("+84901234567", null, 0);
+		deliver(sent);
+		Notification abandoned = enqueue("+84901234567", null, 0);
+		claimAndAbandon(abandoned, Instant.now().minusSeconds(1));
+
+		// A duplicate entry for a notification that is already done, while another one has a dead lease.
+		int claimed = claim(sent, Instant.now().plusSeconds(30));
+
+		assertThat(claimed).isZero();
+		assertThat(reload(sent).getStatus()).isEqualTo(NotificationStatus.SENT);
+		assertThat(reload(abandoned).getAttemptCount()).isEqualTo(1);
+	}
+
+	@Test
+	void entryOfADeadConsumerIsReclaimedOnceItHasIdledLongEnough() {
+		Notification n = enqueue("+84901234567", null, 0);
+		claimAndAbandon(n, Instant.now().minusSeconds(1));
+		while (relay.publishBatch(StreamName.TXN.key()) > 0) {
+		}
+		// Another consumer takes the entry and never acknowledges it.
+		var ops = redis.opsForStream();
+		var mine = ops.read(Consumer.from("workers", "dead"), StreamReadOptions.empty().count(1000),
+						StreamOffset.create(StreamName.TXN.key(), ReadOffset.lastConsumed()))
+				.stream()
+				.filter(r -> n.getId().toString().equals(r.getValue().get("notificationId")))
+				.findFirst().orElseThrow().getId();
+
+		worker.reclaimStale(StreamName.TXN);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
+		// Just delivered, so its owner may still be working on it.
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENDING);
+
+		// Age the entry instead of waiting out the minimum idle time.
+		ops.claim(StreamName.TXN.key(), "workers", "dead",
+				XClaimOptions.minIdle(Duration.ZERO).ids(mine).idle(Duration.ofMinutes(2)));
+		worker.reclaimStale(StreamName.TXN);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENT);
+		assertThat(ops.pending(StreamName.TXN.key(), "workers", Range.closed(mine.getValue(), mine.getValue()), 1))
+				.isEmpty();
+	}
+
+	@Test
+	void liveLeaseIsNotReclaimed(){
+		// arrange: a notification that is claim -> sending and abandoned with a live lease
+		Notification n = enqueue("+84901234567", null, 0);
+		claimAndAbandon(n, Instant.now().plusSeconds(30));
+
+		var row = claim(n, Instant.now());
+		assertThat(row).isEqualTo(0); // the claim did not take over the live lease
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENDING);
+		assertThat(reload(n).getAttemptCount()).isEqualTo(1);
 	}
 }
