@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
+import org.springframework.data.domain.Range;
 import org.springframework.data.redis.connection.stream.*;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -53,7 +54,7 @@ public class NotificationWorker {
     private static final Duration LEASE = Duration.ofSeconds(30);
     private static final long MAX_RETRY_DELAY_MS = 60_000;
     private static final String GROUP = "workers";
-
+    private static final Duration MIN_IDLE = Duration.ofSeconds(60);
     private final DispatchRepository dispatchRepository;
     private final ProviderClient providerClient;
     private final TransactionTemplate transactionTemplate;
@@ -108,15 +109,35 @@ public class NotificationWorker {
                 StreamReadOptions.empty().count(seats.availablePermits()).block(Duration.ofSeconds(2)),
                 StreamOffset.create(stream.key(), ReadOffset.lastConsumed()));
         for (var record : records) {
-            seats.acquireUninterruptibly();
-            executor.submit(() -> {
-                try {
-                    handle(record);
-                } finally {
-                    seats.release();
-                }
-            });
+            submit(record, seats);
         }
+    }
+
+    void reclaimStale(StreamName streamName){
+        int free = permits.get(streamName).availablePermits();
+        if(free == 0) return; // worker has no free seats, so it is busy and cannot reclaim anything
+
+        var ops = redisTemplate.opsForStream();
+
+        // get the pending messages that have been idle for at least MIN_IDLE and limit to the number of free seats
+        var pending = ops.pending(streamName.key(), GROUP, Range.unbounded(),free,MIN_IDLE);
+
+        RecordId[] ids = pending.stream().map(PendingMessage::getId).toArray(RecordId[]::new);
+        if(ids.length == 0) return;
+
+        var records = ops.claim(streamName.key(),GROUP, workerProperties.consumer(),MIN_IDLE, ids);
+        records.forEach(record -> submit(record, permits.get(streamName)));
+    }
+
+    private void submit(MapRecord<String,Object, Object> record, Semaphore seats) {
+        seats.acquireUninterruptibly();
+        executor.submit(() -> {
+            try {
+                handle(record);
+            } finally {
+                seats.release();
+            }
+        });
     }
 
     /** Waits until no entry is in flight. False if that took longer than {@code timeout}. */
