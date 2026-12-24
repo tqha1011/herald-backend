@@ -68,6 +68,10 @@ class NotificationWorkerTest {
 	}
 
 	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount) {
+		return enqueue(recipient, expiresAt, attemptCount, 0);
+	}
+
+	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount, int replayedAtAttempt) {
 		Notification n = notifications.saveAndFlush(Notification.builder()
 				.clientId("worker-test")
 				.idempotencyKey(UUID.randomUUID().toString())
@@ -78,6 +82,7 @@ class NotificationWorkerTest {
 				.payload(new NotificationPayload("hello", null))
 				.expiresAt(expiresAt)
 				.attemptCount(attemptCount)
+				.replayedAtAttempt(replayedAtAttempt)
 				.build());
 		outbox.saveAndFlush(OutboxEntry.builder().notificationId(n.getId()).stream("notif:txn").build());
 		return n;
@@ -181,6 +186,19 @@ class NotificationWorkerTest {
 		assertThat(dead.getLastError()).startsWith("retries exhausted");
 		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(3));
 		assertThat(dlqOf(n).size()).isEqualTo(1);
+	}
+
+	@Test
+	void replayedNotificationGetsAFreshRetryBudget() {
+		sim.configure(new Config(0, 1, 0, 1000));
+		// Three attempts used before the replay: this is the first of the new budget, not the fourth.
+		Notification n = enqueue("+84901234567", null, 3, 3);
+
+		deliver(n);
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.RETRY_WAIT);
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(4));
+		assertThat(dlqOf(n)).isEmpty();
 	}
 
 	@Test

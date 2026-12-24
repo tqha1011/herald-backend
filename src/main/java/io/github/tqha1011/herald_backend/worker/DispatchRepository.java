@@ -17,7 +17,8 @@ public interface DispatchRepository extends Repository<OutboxEntry, Long> {
     /** The data needed to send one notification. Call after claiming it. */
     @Query("""
             select new io.github.tqha1011.herald_backend.worker.DispatchItem(
-                n.id, n.publicId, n.channel, n.recipient, n.payload, n.attemptCount, n.expiresAt)
+                n.id, n.publicId, n.channel, n.recipient, n.payload, n.attemptCount, n.replayedAtAttempt,
+                n.expiresAt)
             from Notification n
             where n.id = :id
             """)

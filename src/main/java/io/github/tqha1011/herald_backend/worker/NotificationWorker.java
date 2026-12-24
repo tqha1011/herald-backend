@@ -189,6 +189,8 @@ public class NotificationWorker {
         Long id = item.notificationId();
         String provider = providerClient.name();
         String error = describe(outcome);
+        // Calls made since the last DLQ replay; attemptNo itself keeps counting.
+        int used = attemptNo - item.replayedAtAttempt();
 
         transactionTemplate.executeWithoutResult(tx -> {
             // The call happened whether we still own the row, so the attempt is always recorded.
@@ -199,10 +201,10 @@ public class NotificationWorker {
                 case OK -> notificationRepository.markSent(id, attemptNo, now, provider);
                 // Permanent refusal: retrying the same request would be refused the same way.
                 case REJECTED -> dead(id, attemptNo, now, "permanent refusal: " + error, provider);
-                case TIMEOUT, ERROR, RATE_LIMITED -> attemptNo >= properties.maxRetries()
+                case TIMEOUT, ERROR, RATE_LIMITED -> used >= properties.maxRetries()
                         ? dead(id, attemptNo, now, "retries exhausted: " + error, provider)
                         : notificationRepository.markRetryWait(id, attemptNo, now,
-                                now.plus(retryDelay(attemptNo)), error, provider);
+                                now.plus(retryDelay(used)), error, provider);
             };
 
             if (updated == 0) {
