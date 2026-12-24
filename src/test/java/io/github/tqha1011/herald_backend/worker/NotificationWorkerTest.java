@@ -108,6 +108,13 @@ class NotificationWorkerTest {
 		return attempts.findByNotificationIdOrderByAttemptNoAsc(n.getId());
 	}
 
+	private List<OutboxEntry> dlqOf(Notification n){
+		return outbox.findAll().stream()
+				.filter(e -> e.getNotificationId().equals(n.getId()))
+				.filter(e -> e.getStream().equals(StreamName.DLQ.key()))
+				.toList();
+	}
+
 	@Test
 	void okIsSentAndRecordedAsAttemptOne() {
 		Notification n = enqueue("+84901234567", null, 0);
@@ -119,6 +126,7 @@ class NotificationWorkerTest {
 		assertThat(done.getSentAt()).isNotNull();
 		assertThat(done.getLeaseUntil()).isNull();
 		assertThat(done.getLastProvider()).isEqualTo("primary");
+		assertThat(dlqOf(n)).isEmpty();
 		assertThat(attemptsOf(n)).singleElement().satisfies(a -> {
 			assertThat(a.getAttemptNo()).isEqualTo(1);
 			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.OK);
@@ -143,6 +151,7 @@ class NotificationWorkerTest {
 			assertThat(a.getAttemptNo()).isEqualTo(1);
 			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.ERROR);
 		});
+		assertThat(dlqOf(n)).isEmpty();
 	}
 
 	@Test
@@ -156,6 +165,7 @@ class NotificationWorkerTest {
 		assertThat(dead.getLastError()).contains("INVALID_RECIPIENT");
 		assertThat(attemptsOf(n)).singleElement()
 				.extracting(DeliveryAttempt::getOutcome).isEqualTo(AttemptOutcome.REJECTED);
+		assertThat(dlqOf(n).size()).isEqualTo(1);
 	}
 
 	@Test
@@ -170,6 +180,7 @@ class NotificationWorkerTest {
 		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
 		assertThat(dead.getLastError()).startsWith("retries exhausted");
 		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(3));
+		assertThat(dlqOf(n).size()).isEqualTo(1);
 	}
 
 	@Test

@@ -198,9 +198,9 @@ public class NotificationWorker {
             int updated = switch (outcome.status()) {
                 case OK -> notificationRepository.markSent(id, attemptNo, now, provider);
                 // Permanent refusal: retrying the same request would be refused the same way.
-                case REJECTED -> notificationRepository.markDead(id, attemptNo, now, error, provider);
+                case REJECTED -> dead(id, attemptNo, now, "permanent refusal: " + error, provider);
                 case TIMEOUT, ERROR, RATE_LIMITED -> attemptNo >= properties.maxRetries()
-                        ? notificationRepository.markDead(id, attemptNo, now, "retries exhausted: " + error, provider)
+                        ? dead(id, attemptNo, now, "retries exhausted: " + error, provider)
                         : notificationRepository.markRetryWait(id, attemptNo, now,
                                 now.plus(retryDelay(attemptNo)), error, provider);
             };
@@ -208,6 +208,19 @@ public class NotificationWorker {
             if (updated == 0) {
                 log.warn("Notification {} attempt {} finished as {} but the row is no longer ours; state left unchanged",
                         id, attemptNo, outcome.status());
+            }
+        });
+    }
+
+    private int dead(Long id, int attemptNo, Instant now, String error, String provider){
+        return transactionTemplate.execute(tx -> {
+            if (notificationRepository.markDead(id, attemptNo, now, error, provider) == 0) {
+                log.warn("Notification {} attempt {} marked dead but the row is no longer ours", id, attemptNo);
+                return 0;
+            }
+            else{
+                dispatchRepository.pushOutboxToDlq(id, StreamName.DLQ.key());
+                return 1;
             }
         });
     }

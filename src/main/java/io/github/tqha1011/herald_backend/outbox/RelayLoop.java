@@ -23,7 +23,8 @@ public class RelayLoop implements SmartLifecycle {
     private static final Duration STOP_TIMEOUT = Duration.ofSeconds(10);
 
     private final OutboxRelay outboxRelay;
-    private static final List<StreamName> STREAMS = List.of(StreamName.OTP, StreamName.TXN, StreamName.MARKETING);
+    private static final List<StreamName> STREAMS = List.of(StreamName.OTP, StreamName.TXN, StreamName.MARKETING,
+            StreamName.DLQ);
     private final List<Thread> threads = new ArrayList<>();
     private volatile boolean running = false;
 

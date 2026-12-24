@@ -12,7 +12,8 @@ import lombok.experimental.Accessors;
 public enum StreamName {
 	OTP("notif:otp"),
 	TXN("notif:txn"),
-	MARKETING("notif:marketing");
+	MARKETING("notif:marketing"),
+	DLQ("notif:dlq");
 
 	private final String key;
 

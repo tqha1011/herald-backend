@@ -1,6 +1,7 @@
 package io.github.tqha1011.herald_backend.worker;
 
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.Repository;
 import org.springframework.data.repository.query.Param;
@@ -21,4 +22,9 @@ public interface DispatchRepository extends Repository<OutboxEntry, Long> {
             where n.id = :id
             """)
     Optional<DispatchItem> findByNotificationId(@Param("id") Long notificationId);
+
+    @Modifying
+    @Query("""
+           insert into OutboxEntry (notificationId, stream) values (:notificationId, :stream)""")
+    void pushOutboxToDlq(Long notificationId, String stream);
 }
