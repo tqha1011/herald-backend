@@ -1,9 +1,11 @@
 package io.github.tqha1011.herald_backend.notification;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -22,6 +24,20 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
     Optional<Notification> findByPublicId(UUID publicId);
 
     Optional<Notification> findByClientIdAndIdempotencyKey(String clientId, String idempotencyKey);
+
+    List<Notification> findByStatusOrderByUpdatedAtDescIdDesc(NotificationStatus status, Pageable page);
+
+    /**
+     * DEAD to QUEUED with a fresh retry budget. 0 means it is not dead (any more), or its deadline has
+     * passed and sending it would be worse than not.
+     */
+    @Modifying
+    @Query("""
+            update Notification n
+            set n.status = NotificationStatus.QUEUED, n.replayedAtAttempt = n.attemptCount, n.updatedAt = :now
+            where n.id = :id and n.status = NotificationStatus.DEAD
+              and (n.expiresAt is null or n.expiresAt > :now)""")
+    int replayDead(@Param("id") Long id, @Param("now") Instant now);
 
     /**
      * QUEUED / RETRY_WAIT to SENDING: takes the lease and starts a new attempt. The attempt number of

@@ -17,7 +17,7 @@ herald:
   provider:
     latency-ms: 50
     max-retries: 3
-    retry-delay-ms: 200
+    retry-delay-ms: 2000
     rate-timeout: 0.0
     rate-limit-per-minute: 60000
     base-url: http://localhost:8080

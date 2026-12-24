@@ -76,6 +76,10 @@ public class Notification {
 	@Column(name = "attempt_count", nullable = false)
 	private int attemptCount;
 
+	/** {@link #attemptCount} at the last DLQ replay. The retry budget counts from here. */
+	@Column(name = "replayed_at_attempt", nullable = false)
+	private int replayedAtAttempt;
+
 	@Column(name = "next_attempt_at")
 	private Instant nextAttemptAt;
 

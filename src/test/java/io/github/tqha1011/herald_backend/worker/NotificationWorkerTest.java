@@ -68,6 +68,10 @@ class NotificationWorkerTest {
 	}
 
 	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount) {
+		return enqueue(recipient, expiresAt, attemptCount, 0);
+	}
+
+	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount, int replayedAtAttempt) {
 		Notification n = notifications.saveAndFlush(Notification.builder()
 				.clientId("worker-test")
 				.idempotencyKey(UUID.randomUUID().toString())
@@ -78,6 +82,7 @@ class NotificationWorkerTest {
 				.payload(new NotificationPayload("hello", null))
 				.expiresAt(expiresAt)
 				.attemptCount(attemptCount)
+				.replayedAtAttempt(replayedAtAttempt)
 				.build());
 		outbox.saveAndFlush(OutboxEntry.builder().notificationId(n.getId()).stream("notif:txn").build());
 		return n;
@@ -88,7 +93,7 @@ class NotificationWorkerTest {
 	 * shared with other tests, so one batch may not get that far.
 	 */
 	private void deliver(Notification n) {
-		relay.publishBatch();
+		relay.publishBatch(StreamName.TXN.key());
 		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
 			processOnce();
 		}
@@ -108,6 +113,13 @@ class NotificationWorkerTest {
 		return attempts.findByNotificationIdOrderByAttemptNoAsc(n.getId());
 	}
 
+	private List<OutboxEntry> dlqOf(Notification n){
+		return outbox.findAll().stream()
+				.filter(e -> e.getNotificationId().equals(n.getId()))
+				.filter(e -> e.getStream().equals(StreamName.DLQ.key()))
+				.toList();
+	}
+
 	@Test
 	void okIsSentAndRecordedAsAttemptOne() {
 		Notification n = enqueue("+84901234567", null, 0);
@@ -119,6 +131,7 @@ class NotificationWorkerTest {
 		assertThat(done.getSentAt()).isNotNull();
 		assertThat(done.getLeaseUntil()).isNull();
 		assertThat(done.getLastProvider()).isEqualTo("primary");
+		assertThat(dlqOf(n)).isEmpty();
 		assertThat(attemptsOf(n)).singleElement().satisfies(a -> {
 			assertThat(a.getAttemptNo()).isEqualTo(1);
 			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.OK);
@@ -143,6 +156,7 @@ class NotificationWorkerTest {
 			assertThat(a.getAttemptNo()).isEqualTo(1);
 			assertThat(a.getOutcome()).isEqualTo(AttemptOutcome.ERROR);
 		});
+		assertThat(dlqOf(n)).isEmpty();
 	}
 
 	@Test
@@ -156,6 +170,7 @@ class NotificationWorkerTest {
 		assertThat(dead.getLastError()).contains("INVALID_RECIPIENT");
 		assertThat(attemptsOf(n)).singleElement()
 				.extracting(DeliveryAttempt::getOutcome).isEqualTo(AttemptOutcome.REJECTED);
+		assertThat(dlqOf(n).size()).isEqualTo(1);
 	}
 
 	@Test
@@ -170,6 +185,20 @@ class NotificationWorkerTest {
 		assertThat(dead.getStatus()).isEqualTo(NotificationStatus.DEAD);
 		assertThat(dead.getLastError()).startsWith("retries exhausted");
 		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(3));
+		assertThat(dlqOf(n).size()).isEqualTo(1);
+	}
+
+	@Test
+	void replayedNotificationGetsAFreshRetryBudget() {
+		sim.configure(new Config(0, 1, 0, 1000));
+		// Three attempts used before the replay: this is the first of the new budget, not the fourth.
+		Notification n = enqueue("+84901234567", null, 3, 3);
+
+		deliver(n);
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.RETRY_WAIT);
+		assertThat(attemptsOf(n)).singleElement().satisfies(a -> assertThat(a.getAttemptNo()).isEqualTo(4));
+		assertThat(dlqOf(n)).isEmpty();
 	}
 
 	@Test
@@ -188,7 +217,7 @@ class NotificationWorkerTest {
 		Notification n = enqueue("+84901234567", null, 0);
 
 		deliver(n);
-		relay.publishBatch();
+		relay.publishBatch(StreamName.TXN.key());
 		processOnce();
 
 		assertThat(attemptsOf(n)).hasSize(1);

@@ -29,6 +29,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -188,6 +189,8 @@ public class NotificationWorker {
         Long id = item.notificationId();
         String provider = providerClient.name();
         String error = describe(outcome);
+        // Calls made since the last DLQ replay; attemptNo itself keeps counting.
+        int used = attemptNo - item.replayedAtAttempt();
 
         transactionTemplate.executeWithoutResult(tx -> {
             // The call happened whether we still own the row, so the attempt is always recorded.
@@ -197,16 +200,29 @@ public class NotificationWorker {
             int updated = switch (outcome.status()) {
                 case OK -> notificationRepository.markSent(id, attemptNo, now, provider);
                 // Permanent refusal: retrying the same request would be refused the same way.
-                case REJECTED -> notificationRepository.markDead(id, attemptNo, now, error, provider);
-                case TIMEOUT, ERROR, RATE_LIMITED -> attemptNo >= properties.maxRetries()
-                        ? notificationRepository.markDead(id, attemptNo, now, "retries exhausted: " + error, provider)
+                case REJECTED -> dead(id, attemptNo, now, "permanent refusal: " + error, provider);
+                case TIMEOUT, ERROR, RATE_LIMITED -> used >= properties.maxRetries()
+                        ? dead(id, attemptNo, now, "retries exhausted: " + error, provider)
                         : notificationRepository.markRetryWait(id, attemptNo, now,
-                                now.plus(retryDelay(attemptNo)), error, provider);
+                                now.plus(retryDelay(used)), error, provider);
             };
 
             if (updated == 0) {
                 log.warn("Notification {} attempt {} finished as {} but the row is no longer ours; state left unchanged",
                         id, attemptNo, outcome.status());
+            }
+        });
+    }
+
+    private int dead(Long id, int attemptNo, Instant now, String error, String provider){
+        return transactionTemplate.execute(tx -> {
+            if (notificationRepository.markDead(id, attemptNo, now, error, provider) == 0) {
+                log.warn("Notification {} attempt {} marked dead but the row is no longer ours", id, attemptNo);
+                return 0;
+            }
+            else{
+                dispatchRepository.pushOutboxToDlq(id, StreamName.DLQ.key());
+                return 1;
             }
         });
     }
@@ -219,10 +235,13 @@ public class NotificationWorker {
         });
     }
 
-    /** {@code maxRetries} caps the total number of calls per notification. Phase 3 adds full jitter. */
+    /**
+     * Full jitter: a random wait between 0 and the exponential delay, so calls that failed together do
+     * not come back together. {@code maxRetries} caps the total number of calls per notification.
+     */
     private Duration retryDelay(int attemptNo) {
         long ms = (long) properties.retryDelayMs() << Math.min(attemptNo - 1, 20);
-        return Duration.ofMillis(Math.min(ms, MAX_RETRY_DELAY_MS));
+        return Duration.ofMillis(ThreadLocalRandom.current().nextLong(Math.min(ms, MAX_RETRY_DELAY_MS) + 1));
     }
 
     private static String describe(Outcome outcome) {
