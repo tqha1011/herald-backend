@@ -73,7 +73,7 @@ class NotificationWorkerTest {
 
 	@BeforeEach
 	void healthyProvider() {
-		sim.configure(new Config(0, 0, 0, 1000));
+		sim.configure(new Config(0, 0, 0, 1000, false));
 	}
 
 	@AfterEach
@@ -165,7 +165,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void transientFailureWaitsForRetry() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		Notification n = enqueue("+84901234567", null, 0);
 
 		deliver(n);
@@ -198,7 +198,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void lastAllowedAttemptFailingIsDead() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		// maxRetries is 3 in application.yaml, and two attempts were already used.
 		Notification n = enqueue("+84901234567", null, 2);
 
@@ -213,7 +213,7 @@ class NotificationWorkerTest {
 
 	@Test
 	void replayedNotificationGetsAFreshRetryBudget() {
-		sim.configure(new Config(0, 1, 0, 1000));
+		sim.configure(new Config(0, 1, 0, 1000, false));
 		// Three attempts used before the replay: this is the first of the new budget, not the fourth.
 		Notification n = enqueue("+84901234567", null, 3, 3);
 

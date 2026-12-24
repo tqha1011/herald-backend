@@ -1,7 +1,11 @@
 package io.github.tqha1011.herald_backend.provider.sim;
 
+import java.util.Map;
+import java.util.UUID;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -39,6 +43,15 @@ public class SimProviderController {
 				yield ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build();
 			}
 		};
+	}
+
+	/** Ground truth for the lost/duplicated metric, both keyed by the notification's public id. */
+	public record Ledger(Map<UUID, Long> ledger, Map<UUID, Long> delivered) {
+	}
+
+	@GetMapping("/ledger")
+	public Ledger ledger() {
+		return new Ledger(sim.ledger(), sim.delivered());
 	}
 
 	/** The simulator has one config for now, so {@code name} and {@code channel} are not used yet. */
