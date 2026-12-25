@@ -43,8 +43,16 @@ class WorkerLoop implements SmartLifecycle {
 
 	private void run(StreamName stream) {
 		long nextReclaim = System.nanoTime();
+		boolean failed = false;
 		while (running) {
 			try {
+				// If the last round failed, create the groups again: a Redis that lost its data has lost
+				// them too, and every read would fail with NOGROUP. Harmless when they exist (BUSYGROUP).
+				// Inside the try, so it is simply retried while Redis is still down.
+				if(failed){
+					worker.createGroups();
+					failed = false;
+				}
 				if(System.nanoTime() - nextReclaim >= 0){
 					worker.reclaimStale(stream);
 					nextReclaim = System.nanoTime() + RECLAIM_EVERY.toNanos();
@@ -52,6 +60,7 @@ class WorkerLoop implements SmartLifecycle {
 				worker.processBatch(stream);
 			}
 			catch (RuntimeException e) {
+				failed = true;
 				log.error("Worker for {} failed, retrying in {}", stream.key(), ERROR_BACKOFF, e);
 				LockSupport.parkNanos(ERROR_BACKOFF.toNanos());
 			}

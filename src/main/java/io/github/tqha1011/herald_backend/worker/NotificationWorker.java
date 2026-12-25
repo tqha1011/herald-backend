@@ -78,7 +78,8 @@ public class NotificationWorker {
         createGroups();
     }
 
-    private void createGroups() {
+    /** Create the consumer groups for each stream. */
+    void createGroups() {
         for (StreamName stream : StreamName.values()) {
             try {
                 // From "0" so entries published before the first worker started are still delivered.
