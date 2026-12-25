@@ -20,7 +20,7 @@ class SimProviderClientTest {
 	}
 
 	private static SimProviderClient sim(double errorRate, double timeoutRate, int rateLimitPerSec) {
-		var sim = new SimProviderClient(new ProviderProperties(0, 3, 0, BigDecimal.ZERO, 60_000, "http://localhost", 1000, 1000));
+		var sim = new SimProviderClient(new ProviderProperties(0, BigDecimal.ZERO, 60_000, "http://localhost", 1000, 1000));
 		sim.configure(new Config(0, errorRate, timeoutRate, rateLimitPerSec, false));
 		return sim;
 	}

@@ -38,7 +38,6 @@ import io.github.tqha1011.herald_backend.notification.Priority;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRelay;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
-import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
@@ -61,7 +60,7 @@ class NotificationWorkerTest {
 	SimProviderClient sim;
 
 	@Autowired
-	ProviderProperties providerProperties;
+	RetryProperties retryProperties;
 
 	@Autowired
 	NotificationRepository notifications;
@@ -93,19 +92,24 @@ class NotificationWorkerTest {
 	}
 
 	private Notification enqueue(String recipient, Instant expiresAt, int attemptCount, int replayedAtAttempt) {
+		return enqueue(StreamName.TXN, recipient, expiresAt, attemptCount, replayedAtAttempt);
+	}
+
+	private Notification enqueue(StreamName stream, String recipient, Instant expiresAt, int attemptCount,
+			int replayedAtAttempt) {
 		Notification n = notifications.saveAndFlush(Notification.builder()
 				.clientId("worker-test")
 				.idempotencyKey(UUID.randomUUID().toString())
 				.requestHash(new byte[32])
 				.channel(Channel.SMS)
-				.priority(Priority.TXN)
+				.priority(Priority.valueOf(stream.name()))
 				.recipient(recipient)
 				.payload(new NotificationPayload("hello", null))
 				.expiresAt(expiresAt)
 				.attemptCount(attemptCount)
 				.replayedAtAttempt(replayedAtAttempt)
 				.build());
-		outbox.saveAndFlush(OutboxEntry.builder().notificationId(n.getId()).stream("notif:txn").build());
+		outbox.saveAndFlush(OutboxEntry.builder().notificationId(n.getId()).stream(stream.key()).build());
 		return n;
 	}
 
@@ -114,16 +118,21 @@ class NotificationWorkerTest {
 	 * shared with other tests, so one batch may not get that far.
 	 */
 	private void deliver(Notification n) {
-		relay.publishBatch(StreamName.TXN.key());
+		StreamName stream = StreamName.of(n.getPriority());
+		relay.publishBatch(stream.key());
 		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
-			processOnce();
+			processOnce(stream);
 		}
 	}
 
 	/** One read, then wait for the entries it started. */
 	private void processOnce() {
-		worker.processBatch(StreamName.TXN);
-		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
+		processOnce(StreamName.TXN);
+	}
+
+	private void processOnce(StreamName stream) {
+		worker.processBatch(stream);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), stream)).isTrue();
 	}
 
 	/** Leaves the row as a worker that died mid-send would: SENDING, attempt 1, with this lease. */
@@ -206,7 +215,7 @@ class NotificationWorkerTest {
 	@Test
 	void lastAllowedAttemptFailingIsDead() {
 		sim.configure(new Config(0, 1, 0, 1000, false));
-		// maxRetries is 3 in application.yaml, and two attempts were already used.
+		// TXN allows 3 attempts in application.yaml, and two were already used.
 		Notification n = enqueue("+84901234567", null, 2);
 
 		deliver(n);
@@ -368,7 +377,7 @@ class NotificationWorkerTest {
 
 		Stream.concat(firstTry.stream(), secondTry.stream()).forEach(this::deliver);
 
-		long base = providerProperties.retryDelayMs();
+		long base = retryProperties.policies().get(StreamName.TXN).delay().toMillis();
 		List<Long> first = retryDelaysMs(firstTry);
 		List<Long> second = retryDelaysMs(secondTry);
 		// Full jitter: anywhere between 0 and the ceiling, not all at the same moment.
@@ -379,9 +388,40 @@ class NotificationWorkerTest {
 		assertThat(Collections.max(second)).isGreaterThan(base);
 	}
 
+	@Test
+	void otpRetriesKeepTheSameCeiling() {
+		sim.configure(new Config(0, 1, 0, 1000, false));
+		drainOutbox(StreamName.OTP);
+		// Second attempt. Twenty of them: one random wait could stay low by luck.
+		List<Notification> otps = IntStream.range(0, 20)
+				.mapToObj(i -> enqueue(StreamName.OTP, "+84901234567", null, 1, 0)).toList();
+
+		otps.forEach(this::deliver);
+
+		long base = retryProperties.policies().get(StreamName.OTP).delay().toMillis();
+		assertThat(retryDelaysMs(otps)).allSatisfy(ms -> assertThat(ms).isBetween(0L, base));
+	}
+
+	@Test
+	void marketingGetsMoreAttemptsThanTxn() {
+		sim.configure(new Config(0, 1, 0, 1000, false));
+		drainOutbox(StreamName.MARKETING);
+		// The third attempt is the last one for TXN, not for MARKETING.
+		Notification n = enqueue(StreamName.MARKETING, "+84901234567", null, 2, 0);
+
+		deliver(n);
+
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.RETRY_WAIT);
+		assertThat(dlqOf(n)).isEmpty();
+	}
+
 	/** Publishes whatever other tests left behind, so the next batch holds only this test's rows. */
 	private void drainOutbox() {
-		while (relay.publishBatch(StreamName.TXN.key()) > 0) {
+		drainOutbox(StreamName.TXN);
+	}
+
+	private void drainOutbox(StreamName stream) {
+		while (relay.publishBatch(stream.key()) > 0) {
 		}
 	}
 

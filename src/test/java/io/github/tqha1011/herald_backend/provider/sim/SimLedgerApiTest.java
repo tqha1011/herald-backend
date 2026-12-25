@@ -18,7 +18,7 @@ class SimLedgerApiTest {
 
 	@Test
 	void reportsRequestsAndRealDeliveries() throws Exception {
-		var properties = new ProviderProperties(0, 3, 0, BigDecimal.ZERO, 60_000, "http://localhost", 1000, 1000);
+		var properties = new ProviderProperties(0, BigDecimal.ZERO, 60_000, "http://localhost", 1000, 1000);
 		var sim = new SimProviderClient(properties);
 		var mvc = MockMvcBuilders.standaloneSetup(new SimProviderController(sim, properties)).build();
 		UUID id = UUID.randomUUID();

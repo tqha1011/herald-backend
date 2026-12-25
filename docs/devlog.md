@@ -60,6 +60,8 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 
 **What changed**
 - Retry with full jitter; due retries go back through the outbox.
+- Attempts, delay and backoff are set per priority (`herald.retry.policies`): OTP 3 attempts with a flat
+  500 ms ceiling, TXN 3 and MARKETING 6 with a ceiling doubling from 2 s and 10 s.
 - DLQ with list and replay endpoints; a replay gets a fresh retry budget.
 - Stale stream entries are reclaimed (`XPENDING` + `XCLAIM`); a lease and the attempt number fence the old owner.
 - The simulator can drop duplicate request ids.
@@ -77,6 +79,5 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 
 **Open before this phase is done**
 - Spec 02 §8 "primary down, failover, half-open" needs the circuit breaker, which is Phase 4.
-- Retry count and schedule per priority (spec 02 §4) are not built: one setting covers all three.
 - `provider_channels.dedupe` is not wired to the simulator.
 

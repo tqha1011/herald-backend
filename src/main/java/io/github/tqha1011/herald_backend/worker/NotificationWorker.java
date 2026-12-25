@@ -6,7 +6,6 @@ import io.github.tqha1011.herald_backend.provider.Outcome;
 import io.github.tqha1011.herald_backend.provider.ProviderChannel;
 import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
 import io.github.tqha1011.herald_backend.provider.ProviderClient;
-import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import jakarta.annotation.PostConstruct;
@@ -61,9 +60,9 @@ public class NotificationWorker {
     private final NotificationRepository notificationRepository;
     private final DeliveryAttemptRepository deliveryAttemptRepository;
     private final ProviderChannelRepository providerChannelRepository;
-    private final ProviderProperties properties;
     private final StringRedisTemplate redisTemplate;
     private final WorkerProperties workerProperties;
+    private final RetryProperties retryProperties;
 
     /** Lives as long as the worker; {@link #permits} bounds how much runs on it. */
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -110,7 +109,7 @@ public class NotificationWorker {
                 StreamReadOptions.empty().count(seats.availablePermits()).block(Duration.ofSeconds(2)),
                 StreamOffset.create(stream.key(), ReadOffset.lastConsumed()));
         for (var record : records) {
-            submit(record, seats);
+            submit(record, seats, stream);
         }
     }
 
@@ -127,14 +126,14 @@ public class NotificationWorker {
         if(ids.length == 0) return;
 
         var records = ops.claim(streamName.key(),GROUP, workerProperties.consumer(),MIN_IDLE, ids);
-        records.forEach(record -> submit(record, permits.get(streamName)));
+        records.forEach(record -> submit(record, permits.get(streamName),streamName));
     }
 
-    private void submit(MapRecord<String,Object, Object> record, Semaphore seats) {
+    private void submit(MapRecord<String,Object, Object> record, Semaphore seats, StreamName streamName) {
         seats.acquireUninterruptibly();
         executor.submit(() -> {
             try {
-                handle(record);
+                handle(record, streamName);
             } finally {
                 seats.release();
             }
@@ -157,10 +156,10 @@ public class NotificationWorker {
         return true;
     }
 
-    private void handle(MapRecord<String,Object, Object> record) {
+    private void handle(MapRecord<String,Object, Object> record, StreamName streamName) {
         try {
             Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
-            claim(notificationId).ifPresent(this::dispatch);
+            claim(notificationId).ifPresent(item -> dispatch(item, streamName));
             // Also for a null item: there is nothing left to do with this entry.
             redisTemplate.opsForStream().acknowledge(GROUP, record);
         } catch (RuntimeException e) {
@@ -184,7 +183,7 @@ public class NotificationWorker {
         });
     }
 
-    private void dispatch(DispatchItem item) {
+    private void dispatch(DispatchItem item, StreamName streamName) {
         // Read after the claim incremented it, so it already counts this call.
         int attemptNo = item.attemptCount();
 
@@ -203,16 +202,17 @@ public class NotificationWorker {
         Outcome outcome = providerClient.sendRequest(SendRequest.of(
                 item.publicId(), item.channel(), item.recipient(), item.subject(), item.body()));
 
-        finish(item, attemptNo, integration, outcome);
+        finish(item, attemptNo, integration, outcome, streamName);
     }
 
-    private void finish(DispatchItem item, int attemptNo, ProviderChannel integration, Outcome outcome) {
+    private void finish(DispatchItem item, int attemptNo, ProviderChannel integration, Outcome outcome, StreamName streamName) {
         Instant now = Instant.now();
         Long id = item.notificationId();
         String provider = providerClient.name();
         String error = describe(outcome);
         // Calls made since the last DLQ replay; attemptNo itself keeps counting.
         int used = attemptNo - item.replayedAtAttempt();
+        RetryProperties.Policy policy = retryProperties.policies().get(streamName);
 
         transactionTemplate.executeWithoutResult(tx -> {
             // The call happened whether we still own the row, so the attempt is always recorded.
@@ -223,10 +223,10 @@ public class NotificationWorker {
                 case OK -> notificationRepository.markSent(id, attemptNo, now, provider);
                 // Permanent refusal: retrying the same request would be refused the same way.
                 case REJECTED -> dead(id, attemptNo, now, "permanent refusal: " + error, provider);
-                case TIMEOUT, ERROR, RATE_LIMITED -> used >= properties.maxRetries()
+                case TIMEOUT, ERROR, RATE_LIMITED -> used >= policy.maxAttempts()
                         ? dead(id, attemptNo, now, "retries exhausted: " + error, provider)
                         : notificationRepository.markRetryWait(id, attemptNo, now,
-                                now.plus(retryDelay(used)), error, provider);
+                                now.plus(retryDelay(used, policy)), error, provider);
             };
 
             if (updated == 0) {
@@ -258,12 +258,17 @@ public class NotificationWorker {
     }
 
     /**
-     * Full jitter: a random wait between 0 and the exponential delay, so calls that failed together do
-     * not come back together. {@code maxRetries} caps the total number of calls per notification.
+     * Full jitter: a random wait between 0 and a ceiling, so calls that failed together do not come back
+     * together. The ceiling stays at the policy's delay ({@code FLAT}) or doubles with every attempt
+     * ({@code EXPONENTIAL}).
      */
-    private Duration retryDelay(int attemptNo) {
-        long ms = (long) properties.retryDelayMs() << Math.min(attemptNo - 1, 20);
-        return Duration.ofMillis(ThreadLocalRandom.current().nextLong(Math.min(ms, MAX_RETRY_DELAY_MS) + 1));
+    private Duration retryDelay(int attemptNo, RetryProperties.Policy policy) {
+        long base = policy.delay().toMillis();
+        long ceiling = switch (policy.backoff()) {
+            case FLAT -> base;
+            case EXPONENTIAL -> base << Math.min(attemptNo - 1, 20);
+        };
+        return Duration.ofMillis(ThreadLocalRandom.current().nextLong(Math.min(ceiling, MAX_RETRY_DELAY_MS) + 1));
     }
 
     private static String describe(Outcome outcome) {
