@@ -23,6 +23,11 @@ herald:
     base-url: http://localhost:8080
     connect-timeout-ms: 1000
     read-timeout-ms: 2000
+  retry:
+    policies:
+      OTP: { max-attempts: 3, delay: 500ms, backoff: flat }
+      TXN: { max-attempts: 3, delay: 2s, backoff: exponential }
+      MARKETING: { max-attempts: 6, delay: 10s, backoff: exponential }
   worker:
     enabled: true
     streams: OTP, TXN, MARKETING
