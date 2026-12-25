@@ -126,9 +126,9 @@ public class ReconcilerTest {
     }
 
 
-    // test insert 2 rows of 1 notification, one is published, one is not.
-    // Reconciler should take the unpublished one and leave the published one alone.
-    // So expect 1 unpublished row after reconcile.
+    // One notification with two outbox rows: one published, one still unpublished.
+    // The unpublished row means the relay has not pushed it yet, so nothing is lost and the reconciler
+    // skips the whole notification: still 2 rows, only 1 of them unpublished.
     @Test
     void leavesANotificationStillWaitingForTheRelay(){
         Notification waiting = enqueue("+84901234567",
