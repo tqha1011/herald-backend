@@ -53,7 +53,7 @@ class HttpProviderClientTest {
 	}
 
 	private HttpProviderClient client(int readTimeoutMs) {
-		var properties = new ProviderProperties(0, 3, 0, BigDecimal.ZERO, 60_000,
+		var properties = new ProviderProperties(0, BigDecimal.ZERO, 60_000,
 				"http://localhost:" + server.getAddress().getPort(), 500, readTimeoutMs);
 		return new HttpProviderClient(ProviderHttpConfig.restClient(properties));
 	}
