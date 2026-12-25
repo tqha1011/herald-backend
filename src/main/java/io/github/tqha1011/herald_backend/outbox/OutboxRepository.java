@@ -52,4 +52,34 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
             insert into outbox (notification_id, stream)
             select id, 'notif:' || lower(priority) from due""", nativeQuery = true)
     int requeueDueRetries(@Param("now") Instant now, @Param("limit") int limit);
+
+
+    /**
+     * Puts up to {@code limit} unfinished notifications that have not moved since {@code until} (now minus
+     * the allowed age) back into the outbox and returns how many. Rows that still have an unpublished
+     * outbox entry are only waiting for the relay, so they are left alone. Setting {@code updated_at}
+     * keeps the next round from taking the same rows again.
+     */
+    @Modifying
+    @Query(value = """
+            with stale as (
+                select n.id, n.priority from notifications n
+                where n.updated_at < :until
+                  and (n.status = 'QUEUED'
+                    or (n.status = 'RETRY_WAIT' and n.next_attempt_at is null)
+                    or (n.status = 'SENDING' and n.lease_until < :until))
+                  and not exists (
+                    select 1 from outbox o
+                    where o.notification_id = n.id and o.published_at is null)
+                order by n.updated_at
+                limit :limit
+                for update skip locked
+            ), touched as (
+                update notifications n
+                set updated_at = :now
+                from stale where n.id = stale.id
+            )
+            insert into outbox (notification_id, stream)
+            select id, 'notif:' || lower(priority) from stale""", nativeQuery = true)
+    int reconciler(@Param("now") Instant now, @Param("until") Instant until, @Param("limit") int limit);
 }

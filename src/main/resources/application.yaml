@@ -32,3 +32,6 @@ herald:
       TXN: 24
       MARKETING: 6
 
+  reconciler:
+    stale-after: 5m
+
