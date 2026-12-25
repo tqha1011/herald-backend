@@ -4,8 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +38,7 @@ import io.github.tqha1011.herald_backend.notification.Priority;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRelay;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
+import io.github.tqha1011.herald_backend.provider.ProviderProperties;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
@@ -55,6 +59,9 @@ class NotificationWorkerTest {
 
 	@Autowired
 	SimProviderClient sim;
+
+	@Autowired
+	ProviderProperties providerProperties;
 
 	@Autowired
 	NotificationRepository notifications;
@@ -316,5 +323,73 @@ class NotificationWorkerTest {
 		assertThat(row).isEqualTo(0); // the claim did not take over the live lease
 		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENDING);
 		assertThat(reload(n).getAttemptCount()).isEqualTo(1);
+	}
+
+	@Test
+	void relayDyingBeforeItsCommitLosesNothingAndSendsOnce() {
+		drainOutbox();
+		Notification n = enqueue("+84901234567", null, 0);
+
+		// The relay dies between XADD and commit: Redis keeps the entry, the publish mark is rolled back.
+		tx.executeWithoutResult(status -> {
+			relay.publishBatch(StreamName.TXN.key());
+			status.setRollbackOnly();
+		});
+		// The worker finishes that entry before the relay is back.
+		for (int i = 0; i < 20 && reload(n).getStatus() == NotificationStatus.QUEUED; i++) {
+			processOnce();
+		}
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENT);
+
+		// The relay publishes the row again, ahead of a later one. Entries are read in order, so once
+		// the later one is done the second copy has been handled too.
+		deliver(enqueue("+84901234567", null, 0));
+
+		var copies = redis.opsForStream().range(StreamName.TXN.key(), Range.unbounded()).stream()
+				.filter(r -> n.getId().toString().equals(r.getValue().get("notificationId")))
+				.toList();
+		assertThat(copies).hasSize(2);
+		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENT);
+		assertThat(attemptsOf(n)).hasSize(1);
+		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);
+		assertThat(copies).allSatisfy(e -> assertThat(redis.opsForStream().pending(
+				StreamName.TXN.key(), "workers", Range.closed(e.getId().getValue(), e.getId().getValue()), 1))
+				.isEmpty());
+	}
+
+	@Test
+	void callsThatTimeOutTogetherComeBackSpreadOut() {
+		sim.configure(new Config(0, 0, 1, 1000, false));
+		drainOutbox();
+		List<Notification> firstTry = IntStream.range(0, 20)
+				.mapToObj(i -> enqueue("+84901234567", null, 0)).toList();
+		List<Notification> secondTry = IntStream.range(0, 20)
+				.mapToObj(i -> enqueue("+84901234567", null, 1)).toList();
+
+		Stream.concat(firstTry.stream(), secondTry.stream()).forEach(this::deliver);
+
+		long base = providerProperties.retryDelayMs();
+		List<Long> first = retryDelaysMs(firstTry);
+		List<Long> second = retryDelaysMs(secondTry);
+		// Full jitter: anywhere between 0 and the ceiling, not all at the same moment.
+		assertThat(first).allSatisfy(ms -> assertThat(ms).isBetween(0L, base));
+		assertThat(Collections.max(first) - Collections.min(first)).isGreaterThan(base / 4);
+		// Backoff: the ceiling doubles on the next attempt.
+		assertThat(second).allSatisfy(ms -> assertThat(ms).isBetween(0L, 2 * base));
+		assertThat(Collections.max(second)).isGreaterThan(base);
+	}
+
+	/** Publishes whatever other tests left behind, so the next batch holds only this test's rows. */
+	private void drainOutbox() {
+		while (relay.publishBatch(StreamName.TXN.key()) > 0) {
+		}
+	}
+
+	/** The wait each notification was given: both columns are written by the same UPDATE. */
+	private List<Long> retryDelaysMs(List<Notification> sent) {
+		return sent.stream()
+				.map(this::reload)
+				.map(n -> Duration.between(n.getUpdatedAt(), n.getNextAttemptAt()).toMillis())
+				.toList();
 	}
 }

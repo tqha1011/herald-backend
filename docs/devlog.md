@@ -38,3 +38,45 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 **Known gaps carried forward**
 - Baseline is a single run on a shared machine, no ledger comparison, no end-to-end latency.
 - `/sim/*` is open in every environment.
+
+## Phase 2: Redis Streams and priority lanes (2026-12-23)
+
+**What changed**
+- The relay moves outbox rows into `notif:otp|txn|marketing`; workers read them through a consumer group.
+- Each stream has its own worker thread and concurrency limit, so OTP permits are never shared.
+- Each stream also has its own relay thread (`e22b067`); the OTP lane polls every 100 ms, the others every 1 s.
+- Roles are chosen by configuration (`herald.worker.streams`), not by Spring profiles as spec 01 describes.
+- Shared workers do not read `txn` before `marketing` as spec 02 says: each has its own permits.
+
+**Exit check**
+- With 100,000 marketing queued, OTP p99 matches the idle p99, both with the backlog in Redis and with
+  it still in the outbox: [results](results/2026-12-22-phase2.md).
+
+**What surprised me**
+- Separate streams were not enough. While one relay loop drained the outbox in `id` order, an OTP
+  written after a blast waited behind it: burst p99 was 7003 ms.
+
+## Phase 3: retry, DLQ, dedupe, crash recovery (2026-12-25, exit check not passed yet)
+
+**What changed**
+- Retry with full jitter; due retries go back through the outbox.
+- DLQ with list and replay endpoints; a replay gets a fresh retry budget.
+- Stale stream entries are reclaimed (`XPENDING` + `XCLAIM`); a lease and the attempt number fence the old owner.
+- The simulator can drop duplicate request ids.
+- A reconciler re-enqueues unfinished notifications after Redis loses data, and the worker creates
+  the consumer groups again.
+
+**Numbers**
+- Kill test and `FLUSHALL` run: [results](results/2026-12-25-phase3.md).
+
+**What surprised me**
+- Without provider dedupe, one `kill -9` of the TXN worker delivered 21 to 24 messages twice.
+- Losing Redis also loses the consumer groups, which were only created at startup.
+- A test can be green for the wrong reason: two new tests still passed until the code they guard was
+  broken on purpose and they were fixed.
+
+**Open before this phase is done**
+- Spec 02 §8 "primary down, failover, half-open" needs the circuit breaker, which is Phase 4.
+- Retry count and schedule per priority (spec 02 §4) are not built: one setting covers all three.
+- `provider_channels.dedupe` is not wired to the simulator.
+
