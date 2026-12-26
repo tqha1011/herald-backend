@@ -38,7 +38,7 @@ Key rules from the specs that span multiple files:
 - Notification state changes (`QUEUED → SENDING → SENT | RETRY_WAIT | EXPIRED | DEAD`) are **conditional UPDATEs** (`... where id = ? and status in (...)`); zero rows updated means another worker owns it, so stop. This is why `Notification` has no setters.
 - Bulk/native UPDATEs bypass `@UpdateTimestamp`: they must set `updated_at = now()` themselves.
 - `SENT` means the provider accepted it, not delivered. A provider timeout is "unknown", so retries carry a stable provider-side idempotency token.
-- The provider simulator keeps a **ledger** (every request by notification id). It is the ground truth for the lost/duplicated metric; `PUT /sim/providers/{name}/channels/{channel}` tunes it at runtime. The simulator does not read the knobs on `provider_channels` (including `dedupe`): it uses `herald.provider.*` until tuned, and the tuned config is one for the whole simulator (`name` and `channel` in the path are ignored).
+- The provider simulator keeps a **ledger** (every request by notification id). It is the ground truth for the lost/duplicated metric; `PUT /sim/providers/{name}/channels/{channel}` tunes it at runtime. One simulator plays both `primary` and `secondary`: it is tuned and rate limited per (provider, channel) and dedupes per provider, so a failover duplicate stays visible in `delivered`. It does not read the knobs on `provider_channels` (including `dedupe`): it uses `herald.provider.*` until tuned.
 - Config, rate limit and (later) circuit breaker are per **(provider, channel)** integration (`provider_channels`), not per provider: a vendor's SMS can be down while its email works. `delivery_attempts` points at `provider_channel_id`.
 - `ProviderClient` must stay an interface (sim, secondary provider and test fakes all implement it).
 
@@ -58,7 +58,7 @@ Key rules from the specs that span multiple files:
 
 `herald.worker.enabled` turns on `WorkerLoop`, `RelayLoop` and the `@Scheduled` jobs (`SchedulingConfig`); tests set it to `false` in `src/test/resources/application.properties` and call `NotificationWorker.processBatch(stream)` and `OutboxRelay.publishBatch(stream)` directly.
 
-`herald.provider.mode` selects the provider client: `http` (default, calls `herald.provider.base-url`) or `in-memory` (tests).
+`herald.provider.mode` selects the provider clients: `http` (default, calls `herald.provider.base-url`) or `in-memory` (tests). Both have a `primary` (the default `ProviderClient` injection) and a `secondaryProvider` bean; nothing calls the secondary until failover exists.
 
 `herald.retry.policies` must have an entry for OTP, TXN and MARKETING, or startup fails.
 

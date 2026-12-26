@@ -25,11 +25,13 @@ class HttpProviderClientTest {
 	private volatile int status = 200;
 	private volatile long hangMs = 0;
 	private final AtomicReference<String> idempotencyKey = new AtomicReference<>();
+	private final AtomicReference<String> path = new AtomicReference<>();
 
 	@BeforeEach
 	void startStub() throws IOException {
 		server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-		server.createContext("/sim/send", exchange -> {
+		server.createContext("/sim/providers/", exchange -> {
+			path.set(exchange.getRequestURI().getPath());
 			idempotencyKey.set(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
 			exchange.getRequestBody().readAllBytes();
 			try {
@@ -55,7 +57,7 @@ class HttpProviderClientTest {
 	private HttpProviderClient client(int readTimeoutMs) {
 		var properties = new ProviderProperties(0, BigDecimal.ZERO, 60_000,
 				"http://localhost:" + server.getAddress().getPort(), 500, readTimeoutMs);
-		return new HttpProviderClient(ProviderHttpConfig.restClient(properties));
+		return new HttpProviderClient("secondary", ProviderHttpConfig.restClient(properties));
 	}
 
 	private static SendRequest request(UUID id) {
@@ -70,6 +72,13 @@ class HttpProviderClientTest {
 
 		assertThat(outcome.status()).isEqualTo(AttemptOutcome.OK);
 		assertThat(idempotencyKey.get()).isEqualTo(id.toString());
+	}
+
+	@Test
+	void callsTheProviderItIsNamedAfter() {
+		client(1000).sendRequest(request(UUID.randomUUID()));
+
+		assertThat(path.get()).isEqualTo("/sim/providers/secondary/send");
 	}
 
 	@Test

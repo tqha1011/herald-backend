@@ -113,4 +113,53 @@ class SimProviderClientTest {
 
 		assertThat(sim.delivered()).containsEntry(id, 1L);
 	}
+
+	@Test
+	void tuningOneIntegrationLeavesTheOthersAlone() {
+		var sim = sim(0, 0, 1000);
+		sim.configure("primary", Channel.SMS, new Config(0, 1, 0, 1000, false));
+
+		assertThat(sim.send("primary", request(UUID.randomUUID(), "+84901234567")).status())
+				.isEqualTo(AttemptOutcome.ERROR);
+		assertThat(sim.send("secondary", request(UUID.randomUUID(), "+84901234567")).status())
+				.isEqualTo(AttemptOutcome.OK);
+		assertThat(sim.send("primary", SendRequest.of(UUID.randomUUID(), Channel.EMAIL, "a@b.co", "s", "hi")).status())
+				.isEqualTo(AttemptOutcome.OK);
+	}
+
+	@Test
+	void eachIntegrationHasItsOwnRateLimit() {
+		var sim = sim(0, 0, 1);
+
+		sim.send("primary", request(UUID.randomUUID(), "+84901234567"));
+
+		assertThat(sim.send("secondary", request(UUID.randomUUID(), "+84901234567")).status())
+				.isEqualTo(AttemptOutcome.OK);
+	}
+
+	@Test
+	void secondProviderCannotKnowWhatTheFirstOneSent() {
+		UUID id = UUID.randomUUID();
+		var sim = sim(0, 0, 1000);
+		sim.configure(new Config(0, 0, 0, 1000, true));
+
+		sim.send("primary", request(id, "+84901234567"));
+		sim.send("secondary", request(id, "+84901234567"));
+		sim.send("secondary", request(id, "+84901234567"));
+
+		// One per provider: the failover duplicate has to show up, a same-provider retry must not.
+		assertThat(sim.delivered()).containsEntry(id, 2L);
+		assertThat(sim.ledger()).containsEntry(id, 3L);
+	}
+
+	@Test
+	void configuringEverythingDropsPerIntegrationTuning() {
+		var sim = sim(0, 0, 1000);
+		sim.configure("primary", Channel.SMS, new Config(0, 1, 0, 1000, false));
+
+		sim.configure(new Config(0, 0, 0, 1000, false));
+
+		assertThat(sim.send("primary", request(UUID.randomUUID(), "+84901234567")).status())
+				.isEqualTo(AttemptOutcome.OK);
+	}
 }

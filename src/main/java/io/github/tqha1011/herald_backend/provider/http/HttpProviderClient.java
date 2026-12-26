@@ -4,9 +4,6 @@ import java.net.SocketTimeoutException;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.annotation.Primary;
-import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -20,22 +17,21 @@ import lombok.RequiredArgsConstructor;
 /**
  * Calls a provider over HTTP. This is the only place that catches HTTP exceptions: a timeout is how
  * the HTTP library reports "unknown", so it is turned into {@link AttemptOutcome#TIMEOUT} here and
- * the worker only ever branches on {@link Outcome}.
+ * the worker only ever branches on {@link Outcome}. There is one instance per provider, created in
+ * {@link ProviderHttpConfig}.
  *
  * <p>The request id travels as {@code Idempotency-Key}, so a retry after a timeout is the same
  * request from the provider's point of view.
  */
-@Service
-@Primary
-@ConditionalOnProperty(name = "herald.provider.mode", havingValue = "http", matchIfMissing = true)
 @RequiredArgsConstructor
 public class HttpProviderClient implements ProviderClient {
 
+	private final String name;
 	private final RestClient providerRestClient;
 
 	@Override
 	public String name() {
-		return "primary";
+		return name;
 	}
 
 	@Override
@@ -43,7 +39,7 @@ public class HttpProviderClient implements ProviderClient {
 		long start = System.nanoTime();
 		try {
 			providerRestClient.post()
-					.uri("/sim/send")
+					.uri("/sim/providers/{name}/send", name)
 					.header("Idempotency-Key", request.requestId().toString())
 					.body(request)
 					.retrieve()
