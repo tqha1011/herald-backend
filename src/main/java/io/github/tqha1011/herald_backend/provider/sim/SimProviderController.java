@@ -29,9 +29,10 @@ public class SimProviderController {
 	private final SimProviderClient sim;
 	private final ProviderProperties properties;
 
-	@PostMapping("/send")
-	public ResponseEntity<Void> send(@RequestBody SendRequest request) throws InterruptedException {
-		Outcome outcome = sim.sendRequest(request);
+	@PostMapping("/providers/{name}/send")
+	public ResponseEntity<Void> send(@PathVariable String name, @RequestBody SendRequest request)
+			throws InterruptedException {
+		Outcome outcome = sim.send(name, request);
 		return switch (outcome.status()) {
 			case OK -> ResponseEntity.ok().build();
 			case REJECTED -> ResponseEntity.unprocessableContent().build();
@@ -54,11 +55,10 @@ public class SimProviderController {
 		return new Ledger(sim.ledger(), sim.delivered());
 	}
 
-	/** The simulator has one config for now, so {@code name} and {@code channel} are not used yet. */
 	@PutMapping("/providers/{name}/channels/{channel}")
 	public ResponseEntity<Void> tune(@PathVariable String name, @PathVariable Channel channel,
 			@RequestBody Config config) {
-		sim.configure(config);
+		sim.configure(name, channel, config);
 		return ResponseEntity.noContent().build();
 	}
 }
