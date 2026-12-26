@@ -35,6 +35,13 @@ herald:
       TXN: 24
       MARKETING: 6
 
+  circuit-breaker:
+    failure-rate-threshold: 0.5
+    window-size: 20
+    minimum-calls: 10
+    wait-duration: 30s
+    half-open-probes: 3
+
   reconciler:
     stale-after: 5m
 
