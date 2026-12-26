@@ -39,7 +39,8 @@ Deliver: backoff with jitter, `RETRY_WAIT` poller, DLQ + replay, provider reques
 `XAUTOCLAIM` loop, lease/fencing, reconciler.
 
 Exit check: every box in the failure-injection checklist
-([02 §8](02-reliability-and-priority.md)) is an automated test, green.
+([02 §8](02-reliability-and-priority.md)) is an automated test, green, except "primary down →
+failover, half-open", which needs the circuit breaker and is checked in Phase 4.
 
 ## Phase 4 — OTP quota, failover, SSE, demo page (week 4)
 
@@ -47,7 +48,8 @@ Deliver: Redis Lua token bucket with OTP reserve, circuit breaker + secondary pr
 single-screen demo page (fire OTP / burst marketing, live status feed, provider knobs).
 
 Exit check: demo scenario works live: saturate provider with marketing, send OTP, watch it jump the
-queue; kill primary, watch failover.
+queue; kill primary, watch failover. The failure-injection box "primary down → failover, then
+recovery via half-open" ([02 §8](02-reliability-and-priority.md)) is an automated test, green.
 
 ## Phase 5 — Performance & observability (week 5)
 
