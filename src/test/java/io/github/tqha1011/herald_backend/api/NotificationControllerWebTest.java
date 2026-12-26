@@ -12,7 +12,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-import io.github.tqha1011.herald_backend.notification.NotificationNotFoundException;
+import io.github.tqha1011.herald_backend.notification.exception.NotificationNotFoundException;
 import io.github.tqha1011.herald_backend.notification.NotificationService;
 
 /** Web layer only: routing and status codes, with the service mocked. No database. */
