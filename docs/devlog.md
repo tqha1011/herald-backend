@@ -56,7 +56,7 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 - Separate streams were not enough. While one relay loop drained the outbox in `id` order, an OTP
   written after a blast waited behind it: burst p99 was 7003 ms.
 
-## Phase 3: retry, DLQ, dedupe, crash recovery (2026-12-25, exit check not passed yet)
+## Phase 3: retry, DLQ, dedupe, crash recovery (2026-12-26)
 
 **What changed**
 - Retry with full jitter; due retries go back through the outbox.
@@ -68,6 +68,11 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 - A reconciler re-enqueues unfinished notifications after Redis loses data, and the worker creates
   the consumer groups again.
 
+**Exit check**
+- Every spec 02 §8 item except failover has an automated test, passing (68 tests in the suite).
+- The failover and half-open item moved to the Phase 4 exit check: it needs the circuit breaker.
+- The test for a killed worker simulates it; the real `kill -9` is `k6/killtest.py`, which CI does not run.
+
 **Numbers**
 - Kill test and `FLUSHALL` run: [results](results/2026-12-25-phase3.md).
 
@@ -77,7 +82,6 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 - A test can be green for the wrong reason: two new tests still passed until the code they guard was
   broken on purpose and they were fixed.
 
-**Open before this phase is done**
-- Spec 02 §8 "primary down, failover, half-open" needs the circuit breaker, which is Phase 4.
+**Known gaps carried forward**
 - `provider_channels.dedupe` is not wired to the simulator.
 
