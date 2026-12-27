@@ -71,6 +71,19 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
                       @Param("nextAttemptAt") Instant nextAttemptAt, @Param("error") String error,
                       @Param("provider") String provider);
 
+    /**
+     * SENDING to RETRY_WAIT when no provider could be called. {@code replayedAtAttempt} moves up with the
+     * attempt number, so this round is left out of the retry budget while the number still fences.
+     */
+    @Modifying
+    @Query("""
+            update Notification n
+            set n.status = NotificationStatus.RETRY_WAIT, n.nextAttemptAt = :nextAttemptAt, n.leaseUntil = null,
+                n.replayedAtAttempt = n.replayedAtAttempt + 1, n.lastError = :error, n.updatedAt = :now
+            where n.id = :id and n.status = NotificationStatus.SENDING and n.attemptCount = :attemptNo""")
+    int markBlocked(@Param("id") Long id, @Param("attemptNo") int attemptNo, @Param("now") Instant now,
+                    @Param("nextAttemptAt") Instant nextAttemptAt, @Param("error") String error);
+
     @Modifying
     @Query("""
             update Notification n

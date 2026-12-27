@@ -1,5 +1,7 @@
 package io.github.tqha1011.herald_backend.worker;
 
+import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
+import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
 import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationRepository;
 import io.github.tqha1011.herald_backend.provider.Outcome;
@@ -11,6 +13,7 @@ import io.github.tqha1011.herald_backend.queue.StreamName;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.domain.Range;
@@ -63,6 +66,10 @@ public class NotificationWorker {
     private final StringRedisTemplate redisTemplate;
     private final WorkerProperties workerProperties;
     private final RetryProperties retryProperties;
+    private final ProviderCircuitBreakers circuitBreakers;
+
+    @Qualifier("secondaryProvider")
+    private final ProviderClient secondaryProviderClient;
 
     /** Lives as long as the worker; {@link #permits} bounds how much runs on it. */
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
@@ -193,22 +200,67 @@ public class NotificationWorker {
             return;
         }
 
-        // Resolved before the call, so a missing integration fails before anything is sent.
-        ProviderChannel integration = providerChannelRepository
-                .findByProviderNameAndChannel(providerClient.name(), item.channel())
-                .orElseThrow(() -> new IllegalStateException(
-                        "No provider_channels row for " + providerClient.name() + "/" + item.channel()));
+        ProviderChannel integration = integrationFor(providerClient, item);
+        var circuitBreaker = circuitBreakers.forChannel(integration.getId());
 
-        Outcome outcome = providerClient.sendRequest(SendRequest.of(
-                item.publicId(), item.channel(), item.recipient(), item.subject(), item.body()));
-
-        finish(item, attemptNo, integration, outcome, streamName);
+        if (!circuitBreaker.tryAcquirePermit()) {
+            log.warn("Circuit breaker for {} is open, failing over attempt {} of notification {}",
+                    integration.getId(), attemptNo, item.notificationId());
+            failOver(item, streamName, attemptNo);
+            return;
+        }
+        send(item, attemptNo, providerClient, integration, circuitBreaker, streamName);
     }
 
-    private void finish(DispatchItem item, int attemptNo, ProviderChannel integration, Outcome outcome, StreamName streamName) {
+    /** Sends through the secondary. If its breaker refuses too, nothing is called and the item waits. */
+    private void failOver(DispatchItem item, StreamName streamName, int attemptNo) {
+        ProviderChannel integration = integrationFor(secondaryProviderClient, item);
+        var circuitBreaker = circuitBreakers.forChannel(integration.getId());
+
+        if (!circuitBreaker.tryAcquirePermit()) {
+            block(item, attemptNo, streamName);
+            return;
+        }
+        send(item, attemptNo, secondaryProviderClient, integration, circuitBreaker, streamName);
+    }
+
+    /** Resolved before the call, so a missing integration fails before anything is sent. */
+    private ProviderChannel integrationFor(ProviderClient client, DispatchItem item) {
+        return providerChannelRepository
+                .findByProviderNameAndChannel(client.name(), item.channel())
+                .orElseThrow(() -> new IllegalStateException(
+                        "No provider_channels row for " + client.name() + "/" + item.channel()));
+    }
+
+    private void send(DispatchItem item, int attemptNo, ProviderClient client, ProviderChannel integration,
+            ProviderCircuitBreaker circuitBreaker, StreamName streamName) {
+        Outcome outcome = client.sendRequest(SendRequest.of(
+                item.publicId(), item.channel(), item.recipient(), item.subject(), item.body()));
+        circuitBreaker.record(outcome);
+        finish(item, attemptNo, client.name(), integration, outcome, streamName);
+    }
+
+    /**
+     * No provider was called, so there is no attempt row, and the round does not count against the retry
+     * budget: an open breaker would otherwise kill a notification that was never sent.
+     */
+    private void block(DispatchItem item, int attemptNo, StreamName streamName) {
+        Instant now = Instant.now();
+        int used = attemptNo - item.replayedAtAttempt();
+        Duration delay = retryDelay(used, retryProperties.policies().get(streamName));
+
+        transactionTemplate.executeWithoutResult(tx -> {
+            if (notificationRepository.markBlocked(item.notificationId(), attemptNo, now, now.plus(delay),
+                    "circuit breaker open for both providers") == 0) {
+                log.warn("Notification {} was blocked but the row is no longer ours", item.notificationId());
+            }
+        });
+    }
+
+    private void finish(DispatchItem item, int attemptNo, String provider, ProviderChannel integration,
+            Outcome outcome, StreamName streamName) {
         Instant now = Instant.now();
         Long id = item.notificationId();
-        String provider = providerClient.name();
         String error = describe(outcome);
         // Calls made since the last DLQ replay; attemptNo itself keeps counting.
         int used = attemptNo - item.replayedAtAttempt();
