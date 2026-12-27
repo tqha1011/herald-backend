@@ -100,6 +100,32 @@ h1 { font-size: 1.5rem; font-stretch: 125%; font-weight: 750; line-height: 1; }
 .last-otp { position: absolute; pointer-events: none; color: var(--muted); white-space: nowrap; }
 .last-otp strong { color: var(--otp); font-weight: 650; }
 
+.rush {
+  position: absolute;
+  top: 4px;
+  left: 47.5%;
+  width: 300px;
+  margin-left: -150px;
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-surface);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.rush header { display: flex; justify-content: space-between; align-items: center; min-height: 24px; }
+.rush h3 { color: var(--ink); }
+.rush header button { width: 28px; height: 28px; margin: -2px -6px -2px 0; background: transparent; }
+.rates { display: grid; grid-template-columns: 1fr 1fr; }
+.rates strong { color: var(--ink); font-size: 1.9rem; font-stretch: 112%; font-weight: 600; line-height: 1.15; letter-spacing: -0.02em; }
+.result strong { display: block; }
+.rush header span { margin-left: auto; }
+.rush .refused { color: var(--bad); }
+.bar { height: 3px; margin-top: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ink); transform-origin: left; transition: scale 1s linear; }
+
 .controls { position: absolute; left: 0; right: 0; bottom: 14px; display: grid; justify-items: center; gap: 8px; pointer-events: none; }
 .status { min-height: 1.5em; color: var(--muted); font-size: 0.875rem; }
 .status .failed { color: var(--bad); }
@@ -118,8 +144,20 @@ h1 { font-size: 1.5rem; font-stretch: 125%; font-weight: 750; line-height: 1; }
 .dock button:hover { background: var(--raised); }
 .dock .primary { background: var(--otp); color: #1c1200; font-weight: 650; }
 .dock .primary:hover { background: #ffc557; }
+.dock .running { color: var(--bad); }
 .dock hr { width: 1px; height: 26px; margin: 0 6px; border: 0; background: var(--line); }
+.dock button:disabled { opacity: 0.4; cursor: not-allowed; }
 .pace { padding: 12px var(--gutter) 28px; }
+
+.load { margin: 0 var(--gutter) 16px; }
+.load > header { grid-template-columns: 1fr auto; align-items: center; }
+.load .note { grid-column: 1; }
+.presets { grid-column: 2; grid-row: 1 / 3; display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: var(--bg); }
+.presets button { min-height: 36px; padding: 0 16px; background: transparent; color: var(--muted); }
+.presets button:hover { color: var(--ink); }
+.presets [aria-pressed='true'] { background: var(--raised); color: var(--ink); }
+.sliders { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0 40px; }
+.sliders .slider { grid-template-columns: auto 1fr 46px; }
 
 .decks { display: grid; grid-template-columns: 1.5fr 1fr 1.2fr; gap: 16px; padding: 0 var(--gutter) 40px; }
 .panel { background: var(--surface); border-radius: var(--r-surface); padding: 22px; min-width: 0; }
@@ -211,8 +249,13 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
 @media (max-width: 1180px) {
   .decks { grid-template-columns: 1fr 1fr; }
   .timing { grid-column: 1 / -1; }
+  .sliders { grid-template-columns: 1fr 1fr; }
+  .sliders .slider { grid-template-columns: 88px 1fr 46px; }
   .lane-label .big, .lane-label.OTP .big { font-size: 2rem; }
   .dock button { padding: 0 11px; }
+  .dock svg { display: none; }
+  .rush { width: 216px; margin-left: -142px; padding: 6px 10px; gap: 2px; font-size: 0.75rem; }
+  .rates strong { font-size: 1.4rem; }
 }
 /* Matches the turn from left-to-right to top-to-bottom in lib/layout.ts. */
 @media (max-width: 819px) {
@@ -227,10 +270,15 @@ legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
   .provider h3 { flex-direction: column; gap: 3px; }
   .provider p { font-size: 0.8125rem; }
   .provider { background: var(--bg); }
+  .rush { position: static; width: auto; margin: 0 var(--gutter) 8px; }
+  .dock svg { display: block; }
   .controls { position: static; padding: 4px var(--gutter) 0; }
   .dock { flex-wrap: wrap; justify-content: center; }
   .dock hr { display: none; }
-  .decks { grid-template-columns: minmax(0, 1fr); }
+  .decks, .sliders { grid-template-columns: minmax(0, 1fr); }
+  .load > header { grid-template-columns: 1fr; gap: 8px; }
+  .presets { grid-column: 1; grid-row: auto; }
+  .presets button { flex: 1; min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

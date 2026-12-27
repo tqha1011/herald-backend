@@ -1,6 +1,6 @@
 import { BREAKER_WAIT_MS, LANES, type Board, type Lane, type Message, type ProviderName, type Station } from './board';
 import {
-  bezier, clusterSlot, curve, queueSlot, route, stageLayout, strandOffset, type NodeName, type Point, type StageLayout,
+  bezier, capacity, clusterSlot, curve, queueSlot, route, stageLayout, strandOffset, type NodeName, type Point, type StageLayout,
 } from './layout';
 
 /** Draws the messages as lights running on rails. React owns the labels; this owns every moving thing. */
@@ -92,9 +92,9 @@ export class Stage {
     this.layout = stageLayout(1, 1);
   }
 
-  resize(width: number, height: number): StageLayout {
+  resize(width: number, height: number, vertical: boolean): StageLayout {
     this.ratio = Math.min(devicePixelRatio || 1, 2);
-    this.layout = stageLayout(width, height);
+    this.layout = stageLayout(width, height, vertical);
     for (const canvas of [this.canvas, this.rails]) {
       canvas.width = Math.round(width * this.ratio);
       canvas.height = Math.round(height * this.ratio);
@@ -110,10 +110,10 @@ export class Stage {
   }
 
   /** New messages of these lanes fly in from {@code from}, so a click visibly causes them. */
-  launchFrom(lanes: Lane[], from: Point): void {
+  launchFrom(lanes: Lane[], from: Point, forMs: number): void {
     const inside = from.x >= 0 && from.x <= this.layout.width && from.y >= 0 && from.y <= this.layout.height;
     for (const lane of lanes) {
-      if (inside) this.launch[lane] = { from, until: performance.now() + 8000 };
+      if (inside) this.launch[lane] = { from, until: performance.now() + forMs };
       else delete this.launch[lane];
     }
   }
@@ -202,9 +202,11 @@ export class Stage {
       const scatter = (Math.random() - 0.5) * (lane === 'OTP' ? 60 : 260);
       sprite.x = from.x;
       sprite.y = from.y;
-      const aim = { x: start.x + (end.x - start.x) * 0.35, y: end.y };
+      // A full lane is joined at its far end, out of sight, not in the middle of the queue.
+      const full = this.rowLoad[lane][sprite.row]! > capacity(layout, lane);
+      const aim = full && !layout.vertical ? { x: -20, y: end.y } : { x: start.x + (end.x - start.x) * 0.35, y: end.y };
       this.follow(sprite, bezier(from, { x: from.x + scatter, y: from.y - 190 + scatter * 0.3 },
-        { x: aim.x - 260, y: aim.y + scatter * 0.4 }, aim));
+        { x: aim.x + (full ? 260 : -260), y: aim.y + scatter * 0.4 }, aim));
       sprite.speed = 300 + Math.random() * 500;
     } else {
       sprite.x = layout.vertical ? start.x : -20;
@@ -587,7 +589,7 @@ export class Stage {
       const lane = LANES[i]!;
       const size = SIZE[lane];
       for (const sprite of this.sprites.values()) {
-        if (sprite.lane !== lane) continue;
+        if (sprite.lane !== lane || sprite.x < -10) continue;
         const dead = sprite.station === 'dead' || sprite.station === 'expired';
         if (!dead && (lane === 'OTP' || (lane === 'TXN' && sprite.route))) {
           const halo = size * (sprite.route ? 9 : 6);

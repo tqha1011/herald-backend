@@ -38,7 +38,7 @@ async function expectOk(response: Response): Promise<Response> {
   return response;
 }
 
-async function send(priority: Lane): Promise<void> {
+export async function send(priority: Lane): Promise<void> {
   await expectOk(await fetch('/v1/notifications', {
     method: 'POST',
     headers: {

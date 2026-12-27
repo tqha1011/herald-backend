@@ -50,6 +50,10 @@ function Scatter({ samples }: { samples: Sample[] }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [tip, setTip] = useState<{ x: number; y: number; sample: Sample } | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const latest = useRef(samples);
+  latest.current = samples;
+  const newest = samples.at(-1);
+  const live = newest !== undefined && Date.now() - newest.seenAt < WINDOW_MS;
 
   const place = (sample: Sample, now: number) => {
     const wide = size.width - PAD.left - PAD.right;
@@ -80,13 +84,18 @@ function Scatter({ samples }: { samples: Sample[] }) {
     const colors = { OTP: read('--otp'), TXN: read('--txn'), MARKETING: read('--mkt') };
     const line = read('--line');
     const muted = read('--muted');
-    const surface = read('--surface');
     const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    let raf = 0;
+    const dots = { OTP: dot(colors.OTP, 4, ratio), TXN: dot(colors.TXN, 3, ratio), MARKETING: dot(colors.MARKETING, 3, ratio) };
+    let seen = true;
     let timer: ReturnType<typeof setTimeout>;
+    const watcher = new IntersectionObserver(([entry]) => void (seen = entry!.isIntersecting));
+    watcher.observe(element);
 
     const draw = () => {
       const now = Date.now();
+      // The dots drift a few pixels a second, so more pictures than this would show nothing new.
+      timer = setTimeout(draw, still ? 1000 : 66);
+      if (!seen) return;
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.clearRect(0, 0, size.width, size.height);
       ctx.font = '12px "Archivo Variable", sans-serif';
@@ -107,38 +116,28 @@ function Scatter({ samples }: { samples: Sample[] }) {
       ctx.textAlign = 'left';
       ctx.fillText('1 min ago', PAD.left, size.height - 8);
 
-      let live = false;
       for (let i = LANES.length - 1; i >= 0; i--) {
         const lane = LANES[i]!;
-        for (const sample of samples) {
+        for (const sample of latest.current) {
           const age = now - sample.seenAt;
           if (sample.lane !== lane || age > WINDOW_MS) continue;
-          live = true;
           const { x, y } = place(sample, now);
           const born = still ? 1 : Math.min(1, age / 250);
-          const r = (lane === 'OTP' ? 5 : 4) * (1 + (1 - born) * 1.6);
+          const half = (dots[lane].width / ratio / 2) * (1 + (1 - born) * 1.6);
           ctx.globalAlpha = 0.35 + 0.65 * born;
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fillStyle = colors[lane];
-          ctx.fill();
-          ctx.strokeStyle = surface;
-          ctx.stroke();
+          ctx.drawImage(dots[lane], x - half, y - half, half * 2, half * 2);
           ctx.globalAlpha = 1;
         }
       }
-      if (!live) return;
-      if (still) timer = setTimeout(draw, 1000);
-      else raf = requestAnimationFrame(draw);
+      if (!live) clearTimeout(timer);
     };
     draw();
     return () => {
-      cancelAnimationFrame(raf);
+      watcher.disconnect();
       clearTimeout(timer);
     };
-  }, [samples, size]);
+  }, [live, size]);
 
-  const live = samples.some((sample) => Date.now() - sample.seenAt < WINDOW_MS);
   return (
     <div className="scatter">
       <canvas ref={canvas} role="img" aria-label="Time to send of every message in the last minute. The table below has the numbers."
@@ -167,6 +166,19 @@ function Scatter({ samples }: { samples: Sample[] }) {
       )}
     </div>
   );
+}
+
+/** Drawn once and stamped: a rush hour puts thousands of dots on the chart. */
+function dot(color: string, r: number, ratio: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  const side = Math.ceil((r + 1) * 2 * ratio);
+  canvas.width = canvas.height = side;
+  const ctx = canvas.getContext('2d')!;
+  ctx.beginPath();
+  ctx.arc(side / 2, side / 2, r * ratio, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  return canvas;
 }
 
 function scaleY(ms: number, height: number): number {

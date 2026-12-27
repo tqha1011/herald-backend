@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type Ref,
 } from 'react';
-import { LANES, percentile, type Board, type Lane, type ProviderName, type Station } from '../lib/board';
+import { LANES, percentile, tally, type Board, type Lane, type ProviderName } from '../lib/board';
 import { duration } from '../lib/format';
 import { strandOffset, type Point, type StageLayout } from '../lib/layout';
 import { providerStatus, type ProviderStatus } from '../lib/provider';
@@ -12,7 +12,7 @@ import { Count } from './Count';
 
 export interface StageHandle {
   /** Makes the next messages of these lanes fly out of an element. */
-  launch: (lanes: Lane[], from: Element) => void;
+  launch: (lanes: Lane[], from: Element, forMs?: number) => void;
 }
 
 export const LANE_NAMES: Record<Lane, string> = { OTP: 'OTP', TXN: 'TXN', MARKETING: 'Marketing' };
@@ -43,7 +43,8 @@ export function Stage({ ref, board, now, broken, onBreak, onSelect, children }: 
     renderer.current = stage;
     const observer = new ResizeObserver(([entry]) => {
       const { width, height } = entry!.contentRect;
-      setLayout(stage.resize(width, height));
+      // The same question as the stylesheet asks: the stage itself is narrower by the scrollbar.
+      setLayout(stage.resize(width, height, matchMedia('(max-width: 819px)').matches));
     });
     observer.observe(box.current!);
     return () => {
@@ -55,10 +56,10 @@ export function Stage({ ref, board, now, broken, onBreak, onSelect, children }: 
   useEffect(() => renderer.current?.sync(board), [board]);
 
   useImperativeHandle(ref, () => ({
-    launch(lanes, from) {
+    launch(lanes, from, forMs = 8000) {
       const a = from.getBoundingClientRect();
       const b = box.current!.getBoundingClientRect();
-      renderer.current?.launchFrom(lanes, { x: a.left + a.width / 2 - b.left, y: a.top - b.top });
+      renderer.current?.launchFrom(lanes, { x: a.left + a.width / 2 - b.left, y: a.top - b.top }, forMs);
     },
   }), []);
 
@@ -67,16 +68,7 @@ export function Stage({ ref, board, now, broken, onBreak, onSelect, children }: 
     return { x: event.clientX - left, y: event.clientY - top };
   };
 
-  const count = (...stations: Station[]) => {
-    let n = 0;
-    for (const message of board.messages.values()) if (stations.includes(message.shown)) n += 1;
-    return n;
-  };
-  const waiting = (lane: Lane) => {
-    let n = 0;
-    for (const message of board.messages.values()) if (message.shown === 'queue' && message.lane === lane) n += 1;
-    return n;
-  };
+  const counts = tally(board);
   const sent = board.sent.OTP + board.sent.TXN + board.sent.MARKETING;
   // Beside its node, a label would run into the next one or off the edge.
   const tight = layout !== null && layout.width < 1180;
@@ -114,14 +106,14 @@ export function Stage({ ref, board, now, broken, onBreak, onSelect, children }: 
                   {p95 !== null && (
                     <p className="big"><Count value={p95} format={duration} /> <small>p95</small></p>
                   )}
-                  <p><Count value={waiting(lane)} /> waiting</p>
+                  <p><Count value={counts.queue[lane]} /> waiting</p>
                 </Label>
               );
             })}
 
             <Label order={3} className="node-label" style={above(layout.nodes.worker, 18)}>
               <h3>Workers</h3>
-              <p><Count value={count('worker')} /> in hand</p>
+              <p><Count value={counts.worker} /> in hand</p>
             </Label>
 
             {(['primary', 'secondary'] as const).map((name, i) => {
@@ -164,7 +156,7 @@ export function Stage({ ref, board, now, broken, onBreak, onSelect, children }: 
               ? cornered(layout.nodes.retry, 14)
               : tight ? before(layout, layout.nodes.retry, 18) : beside(layout.nodes.retry, 22)}>
               <h3>Retry loop</h3>
-              <p><Count value={count('retry')} /> waiting</p>
+              <p><Count value={counts.retry} /> waiting</p>
             </Label>
             <Label order={7} className="node-label" style={layout.vertical || tight
               ? cornered(layout.nodes.dead, 10) : beside(layout.nodes.dead, 14)}>

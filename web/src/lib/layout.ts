@@ -47,8 +47,7 @@ const NARROW = {
   merge: [0.87, 0.5] as Uv, exit: [1.05, 0.5] as Uv,
 };
 
-export function stageLayout(width: number, height: number): StageLayout {
-  const vertical = width < 820;
+export function stageLayout(width: number, height: number, vertical = width < 820): StageLayout {
   const spec = vertical ? NARROW : WIDE;
   const at = ([u, v]: Uv): Point => (vertical ? { x: v * width, y: u * height } : { x: u * width, y: v * height });
   const r = Math.max(26, Math.min(44, Math.min(width, height) * 0.068));

@@ -64,6 +64,7 @@ export interface Board {
   messages: Map<string, Message>;
   samples: Sample[];
   latencies: Record<Lane, number[]>;
+  accepted: number;
   sent: Record<Lane, number>;
   failed: Record<Lane, number>;
   providers: Record<ProviderName, ProviderState>;
@@ -75,10 +76,11 @@ export const DWELL_MS = 320;
 /** The defaults of herald.circuit-breaker in application.yaml. */
 export const BREAKER_WAIT_MS = 30_000;
 export const BREAKER_PROBES = 3;
-const MAX_MESSAGES = 600;
+const MAX_FINISHED = 500;
 const MAX_PATH = 6;
 const MAX_LATENCIES = 300;
-const MAX_SAMPLES = 800;
+/** Room for a whole storm, so its OTPs are still there when the last marketing message is out. */
+const MAX_SAMPLES = 40_000;
 const RECENT_CALLS = 20;
 const MAX_LOG = 60;
 
@@ -91,6 +93,7 @@ export function emptyBoard(): Board {
     messages: new Map(),
     samples: [],
     latencies: { OTP: [], TXN: [], MARKETING: [] },
+    accepted: 0,
     sent: { OTP: 0, TXN: 0, MARKETING: 0 },
     failed: { OTP: 0, TXN: 0, MARKETING: 0 },
     providers: { primary: UNSEEN, secondary: UNSEEN },
@@ -108,7 +111,11 @@ export function applyEvents(board: Board, events: HeraldEvent[], now: number): B
   const next: Board = {
     ...board,
     messages: new Map(board.messages),
-    latencies: { ...board.latencies },
+    // Copied once per batch and pushed to: a copy per message would be slow under load.
+    samples: [...board.samples],
+    latencies: {
+      OTP: [...board.latencies.OTP], TXN: [...board.latencies.TXN], MARKETING: [...board.latencies.MARKETING],
+    },
     sent: { ...board.sent },
     failed: { ...board.failed },
     providers: { ...board.providers },
@@ -116,6 +123,8 @@ export function applyEvents(board: Board, events: HeraldEvent[], now: number): B
   };
   for (const event of events) apply(next, event, now);
   prune(next);
+  next.samples = next.samples.slice(-MAX_SAMPLES);
+  for (const lane of LANES) next.latencies[lane] = next.latencies[lane].slice(-MAX_LATENCIES);
   return next;
 }
 
@@ -133,6 +142,7 @@ function apply(board: Board, event: HeraldEvent, now: number): void {
     // It can arrive after the worker's events: the relay is quick.
     if (message.acceptedAt === null) {
       message.acceptedAt = at;
+      board.accepted += 1;
       recordLatency(board, message, now);
     }
     board.messages.set(event.id, message);
@@ -235,25 +245,20 @@ function recordLatency(board: Board, message: Message, now: number): void {
   if (message.final !== 'sent' || message.acceptedAt === null || message.doneAt === null) return;
   const { id, lane } = message;
   const ms = message.doneAt - message.acceptedAt;
-  board.latencies[lane] = [...board.latencies[lane], ms].slice(-MAX_LATENCIES);
-  board.samples = [...board.samples, { id, lane, ms, seenAt: now }].slice(-MAX_SAMPLES);
+  board.latencies[lane].push(ms);
+  board.samples.push({ id, lane, ms, seenAt: now });
 }
 
+/** Waiting messages all stay, since they are what the queue counts show. A Map keeps the oldest first. */
 function prune(board: Board): void {
-  let extra = board.messages.size - MAX_MESSAGES;
+  let extra = -MAX_FINISHED;
+  for (const message of board.messages.values()) if (message.final) extra += 1;
   if (extra <= 0) return;
-  // A Map keeps insertion order: finished ones first, oldest first.
   for (const [id, message] of board.messages) {
-    if (extra === 0) return;
-    if (message.final) {
-      board.messages.delete(id);
-      extra -= 1;
-    }
-  }
-  for (const id of board.messages.keys()) {
-    if (extra === 0) return;
+    if (!message.final) continue;
     board.messages.delete(id);
     extra -= 1;
+    if (extra === 0) return;
   }
 }
 
@@ -272,4 +277,24 @@ export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.ceil(p * sorted.length) - 1]!;
+}
+
+/** How many messages the picture has at each place. */
+export interface Tally {
+  queue: Record<Lane, number>;
+  worker: number;
+  retry: number;
+  /** Accepted and not finished, wherever they are. */
+  unfinished: number;
+}
+
+export function tally(board: Board): Tally {
+  const counts: Tally = { queue: { OTP: 0, TXN: 0, MARKETING: 0 }, worker: 0, retry: 0, unfinished: 0 };
+  for (const message of board.messages.values()) {
+    if (message.shown === 'queue') counts.queue[message.lane] += 1;
+    else if (message.shown === 'worker') counts.worker += 1;
+    else if (message.shown === 'retry') counts.retry += 1;
+    if (!message.final) counts.unfinished += 1;
+  }
+  return counts;
 }
