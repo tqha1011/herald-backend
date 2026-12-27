@@ -12,10 +12,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param minimumCalls calls needed before the share means anything, so one early failure opens nothing
  * @param waitDuration how long it stays open before probing
  * @param halfOpenProbes calls let through while half open
+ * @param type which implementation to run
  */
 @ConfigurationProperties("herald.circuit-breaker")
 public record CircuitBreakerProperties(double failureRateThreshold, int windowSize, int minimumCalls,
-		Duration waitDuration, int halfOpenProbes) {
+		Duration waitDuration, int halfOpenProbes, CircuitBreakerType type) {
 
 	/** Compact constructor: runs when the config is bound, so a bad value stops the startup. */
 	public CircuitBreakerProperties {
@@ -30,6 +31,9 @@ public record CircuitBreakerProperties(double failureRateThreshold, int windowSi
 		}
 		if (halfOpenProbes < 1) {
 			throw new IllegalArgumentException("half-open-probes must be at least 1");
+		}
+		if (type == null) {
+			throw new IllegalArgumentException("type must be hand or resilience4j");
 		}
 	}
 }

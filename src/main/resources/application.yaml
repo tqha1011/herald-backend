@@ -36,6 +36,8 @@ herald:
       MARKETING: 6
 
   circuit-breaker:
+    # hand or resilience4j
+    type: hand
     failure-rate-threshold: 0.5
     window-size: 20
     minimum-calls: 10

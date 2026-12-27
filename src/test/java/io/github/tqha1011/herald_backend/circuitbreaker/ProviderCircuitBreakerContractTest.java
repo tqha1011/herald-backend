@@ -16,17 +16,22 @@ import org.junit.jupiter.api.Test;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.provider.Outcome;
 
-/** How every {@link ProviderCircuitBreaker} must behave. One subclass per implementation. */
+/**
+ * How every {@link ProviderCircuitBreaker} must behave. One subclass per implementation, which also holds
+ * what only that implementation does: they differ on a failed probe.
+ */
 abstract class ProviderCircuitBreakerContractTest {
 
-	private static final Duration WAIT = Duration.ofSeconds(30);
-	private static final int PROBES = 3;
+	static final Duration WAIT = Duration.ofSeconds(30);
+	static final int PROBES = 3;
+	/** Takes {@code WAIT - 1ms} to just past the wait: the library does not probe at the exact instant. */
+	static final Duration PAST_THE_EDGE = Duration.ofMillis(2);
 
-	private final MutableClock clock = new MutableClock();
+	final MutableClock clock = new MutableClock();
 
 	// minimum-calls equals the window, so the breaker can only open if the window really holds that many.
-	private final ProviderCircuitBreaker breaker =
-			create(new CircuitBreakerProperties(0.5, 4, 4, WAIT, PROBES), clock);
+	final ProviderCircuitBreaker breaker =
+			create(new CircuitBreakerProperties(0.5, 4, 4, WAIT, PROBES, CircuitBreakerType.HAND), clock);
 
 	abstract ProviderCircuitBreaker create(CircuitBreakerProperties properties, Clock clock);
 
@@ -82,7 +87,7 @@ abstract class ProviderCircuitBreakerContractTest {
 		clock.advance(WAIT.minusMillis(1));
 		assertThat(breaker.tryAcquirePermit()).isFalse();
 
-		clock.advance(Duration.ofMillis(1));
+		clock.advance(PAST_THE_EDGE);
 		assertThat(breaker.tryAcquirePermit()).isTrue();
 	}
 
@@ -130,33 +135,6 @@ abstract class ProviderCircuitBreakerContractTest {
 	}
 
 	@Test
-	void oneFailedProbeOpensAgainAndRestartsTheWait() {
-		openAndWait();
-		assertThat(breaker.tryAcquirePermit()).isTrue();
-
-		record(AttemptOutcome.TIMEOUT, 1);
-
-		clock.advance(WAIT.minusMillis(1));
-		assertThat(breaker.tryAcquirePermit()).isFalse();
-		clock.advance(Duration.ofMillis(1));
-		assertThat(breaker.tryAcquirePermit()).isTrue();
-	}
-
-	@Test
-	void theNextHalfOpenCountsSuccessesFromZero() {
-		openAndWait();
-		takeAllProbes();
-		record(AttemptOutcome.OK, PROBES - 1);
-		record(AttemptOutcome.ERROR, 1);
-
-		clock.advance(WAIT);
-		takeAllProbes();
-		record(AttemptOutcome.OK, 1);
-
-		assertThat(breaker.tryAcquirePermit()).isFalse();
-	}
-
-	@Test
 	void aProbeThatProvesNothingGivesItsPermitBack() {
 		openAndWait();
 		takeAllProbes();
@@ -190,29 +168,29 @@ abstract class ProviderCircuitBreakerContractTest {
 		assertThat(granted.get()).isEqualTo(PROBES);
 	}
 
-	private void record(AttemptOutcome status, int times) {
+	void record(AttemptOutcome status, int times) {
 		for (int i = 0; i < times; i++) {
 			breaker.record(new Outcome(status, 1, null, null));
 		}
 	}
 
-	private void open() {
+	void open() {
 		record(AttemptOutcome.ERROR, 4);
 	}
 
-	private void openAndWait() {
+	void openAndWait() {
 		open();
-		clock.advance(WAIT);
+		clock.advance(WAIT.plusMillis(1));
 	}
 
-	private void takeAllProbes() {
+	void takeAllProbes() {
 		for (int i = 0; i < PROBES; i++) {
 			assertThat(breaker.tryAcquirePermit()).isTrue();
 		}
 	}
 
 	/** Time moves only when a test says so. */
-	private static final class MutableClock extends Clock {
+	static final class MutableClock extends Clock {
 		private volatile Instant now = Instant.parse("2026-01-01T00:00:00Z");
 
 		void advance(Duration by) {

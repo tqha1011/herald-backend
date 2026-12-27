@@ -21,6 +21,14 @@ public class ProviderCircuitBreakers {
 	private final Map<Long, ProviderCircuitBreaker> breakers = new ConcurrentHashMap<>();
 
 	public ProviderCircuitBreaker forChannel(long providerChannelId) {
-		return breakers.computeIfAbsent(providerChannelId, id -> new HandCircuitBreaker(properties, clock));
+		return breakers.computeIfAbsent(providerChannelId, this::create);
+	}
+
+	private ProviderCircuitBreaker create(long providerChannelId) {
+		return switch (properties.type()) {
+			case HAND -> new HandCircuitBreaker(properties, clock);
+			case RESILIENCE4J ->
+					ResilienceCircuitBreaker.create("channel-" + providerChannelId, properties, clock);
+		};
 	}
 }

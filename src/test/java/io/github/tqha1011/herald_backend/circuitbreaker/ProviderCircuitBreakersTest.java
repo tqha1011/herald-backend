@@ -17,7 +17,7 @@ class ProviderCircuitBreakersTest {
 
 	// One failure is enough to open, which keeps the tests about who shares a breaker.
 	private final ProviderCircuitBreakers breakers = new ProviderCircuitBreakers(
-			new CircuitBreakerProperties(0.5, 1, 1, Duration.ofSeconds(30), 1), Clock.systemUTC());
+			properties(CircuitBreakerType.HAND), Clock.systemUTC());
 
 	@Test
 	void aChannelRemembersItsFailures() {
@@ -50,6 +50,19 @@ class ProviderCircuitBreakersTest {
 		}
 
 		assertThat(seen).hasSize(1);
+	}
+
+	@Test
+	void theConfiguredTypePicksTheImplementation() {
+		assertThat(breakers.forChannel(1L)).isInstanceOf(HandCircuitBreaker.class);
+
+		var library = new ProviderCircuitBreakers(properties(CircuitBreakerType.RESILIENCE4J), Clock.systemUTC());
+
+		assertThat(library.forChannel(1L)).isInstanceOf(ResilienceCircuitBreaker.class);
+	}
+
+	private static CircuitBreakerProperties properties(CircuitBreakerType type) {
+		return new CircuitBreakerProperties(0.5, 1, 1, Duration.ofSeconds(30), 1, type);
 	}
 
 	private void fail(long providerChannelId) {
