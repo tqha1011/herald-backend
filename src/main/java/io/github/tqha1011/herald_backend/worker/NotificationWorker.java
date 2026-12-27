@@ -5,6 +5,7 @@ import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationRepository;
+import io.github.tqha1011.herald_backend.notification.NotificationStatus;
 import io.github.tqha1011.herald_backend.provider.Outcome;
 import io.github.tqha1011.herald_backend.provider.ProviderChannel;
 import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
@@ -12,6 +13,8 @@ import io.github.tqha1011.herald_backend.provider.ProviderClient;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.github.tqha1011.herald_backend.ratelimit.RateLimitService;
+import io.github.tqha1011.herald_backend.realtime.NotificationEvent;
+import io.github.tqha1011.herald_backend.realtime.NotificationPublisher;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -68,6 +71,7 @@ public class NotificationWorker {
     private final RetryProperties retryProperties;
     private final ProviderCircuitBreakers circuitBreakers;
     private final RateLimitService rateLimitService;
+    private final NotificationPublisher notificationPublisher;
 
     @Qualifier("secondaryProvider")
     private final ProviderClient secondaryProviderClient;
@@ -76,7 +80,9 @@ public class NotificationWorker {
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<StreamName, Semaphore> permits = new EnumMap<>(StreamName.class);
 
-    /** Each stream gets its own group of this name. Runs before the first scheduled read. */
+    /**
+     * Each stream gets its own group of this name. Runs before the first scheduled read.
+     */
     @PostConstruct
     void init() {
         for (StreamName stream : workerProperties.streams()) {
@@ -121,23 +127,23 @@ public class NotificationWorker {
         }
     }
 
-    void reclaimStale(StreamName streamName){
+    void reclaimStale(StreamName streamName) {
         int free = permits.get(streamName).availablePermits();
-        if(free == 0) return; // worker has no free seats, so it is busy and cannot reclaim anything
+        if (free == 0) return; // worker has no free seats, so it is busy and cannot reclaim anything
 
         var ops = redisTemplate.opsForStream();
 
         // get the pending messages that have been idle for at least MIN_IDLE and limit to the number of free seats
-        var pending = ops.pending(streamName.key(), GROUP, Range.unbounded(),free,MIN_IDLE);
+        var pending = ops.pending(streamName.key(), GROUP, Range.unbounded(), free, MIN_IDLE);
 
         RecordId[] ids = pending.stream().map(PendingMessage::getId).toArray(RecordId[]::new);
-        if(ids.length == 0) return;
+        if (ids.length == 0) return;
 
-        var records = ops.claim(streamName.key(),GROUP, workerProperties.consumer(),MIN_IDLE, ids);
-        records.forEach(record -> submit(record, permits.get(streamName),streamName));
+        var records = ops.claim(streamName.key(), GROUP, workerProperties.consumer(), MIN_IDLE, ids);
+        records.forEach(record -> submit(record, permits.get(streamName), streamName));
     }
 
-    private void submit(MapRecord<String,Object, Object> record, Semaphore seats, StreamName streamName) {
+    private void submit(MapRecord<String, Object, Object> record, Semaphore seats, StreamName streamName) {
         seats.acquireUninterruptibly();
         executor.submit(() -> {
             try {
@@ -164,10 +170,13 @@ public class NotificationWorker {
         return true;
     }
 
-    private void handle(MapRecord<String,Object, Object> record, StreamName streamName) {
+    private void handle(MapRecord<String, Object, Object> record, StreamName streamName) {
         try {
             Long notificationId = Long.valueOf((String) record.getValue().get("notificationId"));
-            claim(notificationId).ifPresent(item -> dispatch(item, streamName));
+            claim(notificationId).ifPresent(item -> {
+                publish(item, streamName, NotificationEvent.Stage.SENDING, null, item.attemptCount(), null);
+                dispatch(item, streamName);
+            });
             // Also for a null item: there is nothing left to do with this entry.
             redisTemplate.opsForStream().acknowledge(GROUP, record);
         } catch (RuntimeException e) {
@@ -197,7 +206,7 @@ public class NotificationWorker {
 
         if (item.expiresAt() != null && !item.expiresAt().isAfter(Instant.now())) {
             // A code that arrives after it expired is worse than none, so no provider call and no attempt row.
-            expire(item, attemptNo);
+            expire(item, attemptNo, streamName);
             return;
         }
 
@@ -234,7 +243,7 @@ public class NotificationWorker {
     }
 
     private void send(DispatchItem item, int attemptNo, ProviderClient client, ProviderChannel integration,
-            ProviderCircuitBreaker circuitBreaker, StreamName streamName) {
+                      ProviderCircuitBreaker circuitBreaker, StreamName streamName) {
 
         boolean rateLimit = rateLimitService.tryAcquireToken(integration, streamName);
         if (!rateLimit) {
@@ -246,6 +255,7 @@ public class NotificationWorker {
         Outcome outcome = client.sendRequest(SendRequest.of(
                 item.publicId(), item.channel(), item.recipient(), item.subject(), item.body()));
         circuitBreaker.record(outcome);
+        publish(item, streamName, NotificationEvent.Stage.PROVIDER_RESULT, client.name(), attemptNo, describe(outcome));
         finish(item, attemptNo, client.name(), integration, outcome, streamName);
     }
 
@@ -258,16 +268,18 @@ public class NotificationWorker {
         int used = attemptNo - item.replayedAtAttempt();
         Duration delay = retryDelay(used, retryProperties.policies().get(streamName));
 
-        transactionTemplate.executeWithoutResult(tx -> {
-            if (notificationRepository.markBlocked(item.notificationId(), attemptNo, now, now.plus(delay),
-                    reason) == 0) {
-                log.warn("Notification {} was blocked but the row is no longer ours", item.notificationId());
-            }
-        });
+        boolean updated = Boolean.TRUE.equals(transactionTemplate.execute(tx ->
+                notificationRepository.markBlocked(item.notificationId(), attemptNo, now, now.plus(delay),
+                        reason) > 0));
+        if (!updated) {
+            log.warn("Notification {} was blocked but the row is no longer ours", item.notificationId());
+            return;
+        }
+        publish(item, streamName, NotificationEvent.Stage.BLOCKED, null, attemptNo, reason);
     }
 
     private void finish(DispatchItem item, int attemptNo, String provider, ProviderChannel integration,
-            Outcome outcome, StreamName streamName) {
+                        Outcome outcome, StreamName streamName) {
         Instant now = Instant.now();
         Long id = item.notificationId();
         String error = describe(outcome);
@@ -275,47 +287,66 @@ public class NotificationWorker {
         int used = attemptNo - item.replayedAtAttempt();
         RetryProperties.Policy policy = retryProperties.policies().get(streamName);
 
-        transactionTemplate.executeWithoutResult(tx -> {
+        NotificationStatus state = switch (outcome.status()) {
+            case OK -> NotificationStatus.SENT;
+            // Permanent refusal: retrying the same request would be refused the same way.
+            case REJECTED -> NotificationStatus.DEAD;
+            case TIMEOUT, ERROR, RATE_LIMITED -> used >= policy.maxAttempts()
+                    ? NotificationStatus.DEAD : NotificationStatus.RETRY_WAIT;
+        };
+        String deadReason = outcome.status() == AttemptOutcome.REJECTED ? "permanent refusal: " : "retries exhausted: ";
+
+        boolean updated = Boolean.TRUE.equals(transactionTemplate.execute(tx -> {
             // The call happened whether we still own the row, so the attempt is always recorded.
             deliveryAttemptRepository.create(id, attemptNo, integration.getId(),
                     outcome.status(), outcome.latencyMs(), outcome.errorCode());
 
-            int updated = switch (outcome.status()) {
-                case OK -> notificationRepository.markSent(id, attemptNo, now, provider);
-                // Permanent refusal: retrying the same request would be refused the same way.
-                case REJECTED -> dead(id, attemptNo, now, "permanent refusal: " + error, provider);
-                case TIMEOUT, ERROR, RATE_LIMITED -> used >= policy.maxAttempts()
-                        ? dead(id, attemptNo, now, "retries exhausted: " + error, provider)
-                        : notificationRepository.markRetryWait(id, attemptNo, now,
-                                now.plus(retryDelay(used, policy)), error, provider);
+            int rows = switch (state) {
+                case SENT -> notificationRepository.markSent(id, attemptNo, now, provider);
+                case DEAD -> dead(id, attemptNo, now, deadReason + error, provider);
+                case RETRY_WAIT -> notificationRepository.markRetryWait(id, attemptNo, now,
+                        now.plus(retryDelay(used, policy)), error, provider);
+                default -> throw new IllegalStateException("A provider call cannot lead to " + state);
             };
+            return rows > 0;
+        }));
 
-            if (updated == 0) {
-                log.warn("Notification {} attempt {} finished as {} but the row is no longer ours; state left unchanged",
-                        id, attemptNo, outcome.status());
-            }
-        });
+        if (!updated) {
+            log.warn("Notification {} attempt {} finished as {} but the row is no longer ours; state left unchanged",
+                    id, attemptNo, outcome.status());
+            return;
+        }
+        publish(item, streamName, NotificationEvent.Stage.STATE_CHANGED, provider, attemptNo, state.name());
     }
 
-    private int dead(Long id, int attemptNo, Instant now, String error, String provider){
+    /** Only after the change it reports has committed. */
+    private void publish(DispatchItem item, StreamName streamName, NotificationEvent.Stage stage, String provider,
+                         int attemptNo, String detail) {
+        notificationPublisher.publish(
+                NotificationEvent.of(item.publicId(), streamName, stage, provider, attemptNo, detail));
+    }
+
+    private int dead(Long id, int attemptNo, Instant now, String error, String provider) {
         return transactionTemplate.execute(tx -> {
             if (notificationRepository.markDead(id, attemptNo, now, error, provider) == 0) {
                 log.warn("Notification {} attempt {} marked dead but the row is no longer ours", id, attemptNo);
                 return 0;
-            }
-            else{
+            } else {
                 dispatchRepository.pushOutboxToDlq(id, StreamName.DLQ.key());
                 return 1;
             }
         });
     }
 
-    private void expire(DispatchItem item, int attemptNo) {
-        transactionTemplate.executeWithoutResult(tx -> {
-            if (notificationRepository.markExpired(item.notificationId(), attemptNo, Instant.now()) == 0) {
-                log.warn("Notification {} expired but the row is no longer ours", item.notificationId());
-            }
-        });
+    private void expire(DispatchItem item, int attemptNo, StreamName streamName) {
+        boolean updated = Boolean.TRUE.equals(transactionTemplate.execute(tx ->
+                notificationRepository.markExpired(item.notificationId(), attemptNo, Instant.now()) > 0));
+        if (!updated) {
+            log.warn("Notification {} expired but the row is no longer ours", item.notificationId());
+            return;
+        }
+        publish(item, streamName, NotificationEvent.Stage.STATE_CHANGED, null, attemptNo,
+                NotificationStatus.EXPIRED.name());
     }
 
     /**
