@@ -14,6 +14,8 @@ import io.github.tqha1011.herald_backend.notification.exception.NotificationNotF
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.queue.StreamName;
+import io.github.tqha1011.herald_backend.realtime.NotificationEvent;
+import io.github.tqha1011.herald_backend.realtime.NotificationPublisher;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -26,6 +28,7 @@ public class NotificationService {
 	private final OutboxRepository outbox;
 	private final DeliveryAttemptRepository attempts;
 	private final TransactionTemplate tx;
+	private final NotificationPublisher publisher;
 
 	/**
 	 * Creates the notification and its outbox row in one transaction, or returns the original when
@@ -44,7 +47,11 @@ public class NotificationService {
 		try {
 			// Not @Transactional on this method: the unique-constraint failure must surface after the
 			// insert transaction rolled back, so the re-read below runs in a clean one.
-			return tx.execute(status -> insert(request, hash));
+			Notification created = tx.execute(status -> insert(request, hash));
+			// Committed by now. A repeated request returns earlier or lands below, so it is not announced again.
+			publisher.publish(NotificationEvent.of(created.getPublicId(), StreamName.of(created.getPriority()),
+					NotificationEvent.Stage.ACCEPTED, null, null, null));
+			return created;
 		}
 		catch (DataIntegrityViolationException e) {
 			// Lost a race with a concurrent request using the same key: return the winner's row.
