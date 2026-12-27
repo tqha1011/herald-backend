@@ -4,15 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import io.github.tqha1011.herald_backend.MutableClock;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.provider.Outcome;
 
@@ -186,30 +184,6 @@ abstract class ProviderCircuitBreakerContractTest {
 	void takeAllProbes() {
 		for (int i = 0; i < PROBES; i++) {
 			assertThat(breaker.tryAcquirePermit()).isTrue();
-		}
-	}
-
-	/** Time moves only when a test says so. */
-	static final class MutableClock extends Clock {
-		private volatile Instant now = Instant.parse("2026-01-01T00:00:00Z");
-
-		void advance(Duration by) {
-			now = now.plus(by);
-		}
-
-		@Override
-		public Instant instant() {
-			return now;
-		}
-
-		@Override
-		public ZoneId getZone() {
-			return ZoneOffset.UTC;
-		}
-
-		@Override
-		public Clock withZone(ZoneId zone) {
-			return this;
 		}
 	}
 }
