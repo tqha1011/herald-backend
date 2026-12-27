@@ -1,6 +1,11 @@
 spring:
   application:
     name: herald-backend
+  datasource:
+    hikari:
+      # API, relay and workers share these. With the default 10 they queued for each other at
+      # 2,000 req/s: docs/results/2026-12-28-pool-and-otp-slots.md
+      maximum-pool-size: 30
   jpa:
     hibernate:
       ddl-auto: validate
