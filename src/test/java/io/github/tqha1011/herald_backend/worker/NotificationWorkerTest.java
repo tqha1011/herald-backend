@@ -45,9 +45,12 @@ import io.github.tqha1011.herald_backend.provider.sim.SimProviderClient.Config;
 /**
  * Runs the worker by hand (the scheduler is off in tests) against the real simulator and Postgres.
  * The DB is shared with other test classes, so every assertion looks at this test's own notification.
+ * The breakers are kept from ever opening: tests here fail the provider on purpose, and the state would
+ * carry over to the next one. {@link NotificationWorkerFailoverTest} covers an open breaker.
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = { "herald.circuit-breaker.minimum-calls=1000",
+		"herald.circuit-breaker.window-size=1000" })
 class NotificationWorkerTest {
 
 	@Autowired
