@@ -47,3 +47,6 @@ herald:
   reconciler:
     stale-after: 5m
 
+  ratelimit:
+    otp-reserve: 0.2 # at least 20% token in bucket for OTP stream
+

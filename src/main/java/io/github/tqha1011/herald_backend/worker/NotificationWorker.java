@@ -2,6 +2,7 @@ package io.github.tqha1011.herald_backend.worker;
 
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
+import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationRepository;
 import io.github.tqha1011.herald_backend.provider.Outcome;
@@ -10,6 +11,7 @@ import io.github.tqha1011.herald_backend.provider.ProviderChannelRepository;
 import io.github.tqha1011.herald_backend.provider.ProviderClient;
 import io.github.tqha1011.herald_backend.provider.SendRequest;
 import io.github.tqha1011.herald_backend.queue.StreamName;
+import io.github.tqha1011.herald_backend.ratelimit.RateLimitService;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,9 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.EnumMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -67,6 +67,7 @@ public class NotificationWorker {
     private final WorkerProperties workerProperties;
     private final RetryProperties retryProperties;
     private final ProviderCircuitBreakers circuitBreakers;
+    private final RateLimitService rateLimitService;
 
     @Qualifier("secondaryProvider")
     private final ProviderClient secondaryProviderClient;
@@ -214,14 +215,14 @@ public class NotificationWorker {
 
     /** Sends through the secondary. If its breaker refuses too, nothing is called and the item waits. */
     private void failOver(DispatchItem item, StreamName streamName, int attemptNo) {
-        ProviderChannel integration = integrationFor(secondaryProviderClient, item);
-        var circuitBreaker = circuitBreakers.forChannel(integration.getId());
+        ProviderChannel secondIntegration = integrationFor(secondaryProviderClient, item);
+        var circuitBreaker = circuitBreakers.forChannel(secondIntegration.getId());
 
         if (!circuitBreaker.tryAcquirePermit()) {
-            block(item, attemptNo, streamName);
+            block(item, attemptNo, streamName, "circuit breaker open for secondary provider");
             return;
         }
-        send(item, attemptNo, secondaryProviderClient, integration, circuitBreaker, streamName);
+        send(item, attemptNo, secondaryProviderClient, secondIntegration, circuitBreaker, streamName);
     }
 
     /** Resolved before the call, so a missing integration fails before anything is sent. */
@@ -234,6 +235,14 @@ public class NotificationWorker {
 
     private void send(DispatchItem item, int attemptNo, ProviderClient client, ProviderChannel integration,
             ProviderCircuitBreaker circuitBreaker, StreamName streamName) {
+
+        boolean rateLimit = rateLimitService.tryAcquireToken(integration, streamName);
+        if (!rateLimit) {
+            circuitBreaker.record(new Outcome(AttemptOutcome.RATE_LIMITED,
+                    0, "rate limit exceeded", null));
+            block(item, attemptNo, streamName, "rate limit exceeded for provider " + client.name());
+            return;
+        }
         Outcome outcome = client.sendRequest(SendRequest.of(
                 item.publicId(), item.channel(), item.recipient(), item.subject(), item.body()));
         circuitBreaker.record(outcome);
@@ -244,14 +253,14 @@ public class NotificationWorker {
      * No provider was called, so there is no attempt row, and the round does not count against the retry
      * budget: an open breaker would otherwise kill a notification that was never sent.
      */
-    private void block(DispatchItem item, int attemptNo, StreamName streamName) {
+    private void block(DispatchItem item, int attemptNo, StreamName streamName, String reason) {
         Instant now = Instant.now();
         int used = attemptNo - item.replayedAtAttempt();
         Duration delay = retryDelay(used, retryProperties.policies().get(streamName));
 
         transactionTemplate.executeWithoutResult(tx -> {
             if (notificationRepository.markBlocked(item.notificationId(), attemptNo, now, now.plus(delay),
-                    "circuit breaker open for both providers") == 0) {
+                    reason) == 0) {
                 log.warn("Notification {} was blocked but the row is no longer ours", item.notificationId());
             }
         });
