@@ -103,6 +103,18 @@ describe('board', () => {
     expect(board.sent.OTP).toBe(900);
   });
 
+  it('never drops a waiting message to make room, however long the queue', () => {
+    const waiting = Array.from({ length: 3000 }, (_, i) => event('ACCEPTED', { id: `w${i}` }));
+    const done = Array.from({ length: 900 }, (_, i) => event('STATE_CHANGED', { id: `m${i}`, detail: 'SENT' }));
+    const board = applyEvents(applyEvents(emptyBoard(), waiting, 0), done, 0);
+    expect([...board.messages.values()].filter((m) => m.shown === 'queue' && !m.final)).toHaveLength(3000);
+  });
+
+  it('counts each accepted message once', () => {
+    const board = applyEvents(emptyBoard(), [happy[0]!, happy[0]!, event('ACCEPTED', { id: 'b' })], 0);
+    expect(board.accepted).toBe(2);
+  });
+
   it('takes the nearest rank percentile', () => {
     expect(percentile([10, 40, 20, 30], 0.5)).toBe(20);
     expect(percentile([10, 40, 20, 30], 0.95)).toBe(40);

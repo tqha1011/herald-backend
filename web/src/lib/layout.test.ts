@@ -4,6 +4,10 @@ import { capacity, queueSlot, route, stageLayout, type Point } from './layout';
 
 const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
+it('follows the page, whose width counts the scrollbar that the stage does not have', () => {
+  expect(stageLayout(805, 700, false).vertical).toBe(false);
+});
+
 describe.each([
   ['wide', 1440, 640],
   ['narrow', 390, 860],
