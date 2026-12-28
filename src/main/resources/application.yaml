@@ -1,6 +1,11 @@
 spring:
   application:
     name: herald-backend
+  datasource:
+    hikari:
+      # API, relay and workers share these. With the default 10 they queued for each other at
+      # 2,000 req/s: docs/results/2026-12-28-pool-and-otp-slots.md
+      maximum-pool-size: 30
   jpa:
     hibernate:
       ddl-auto: validate
@@ -46,6 +51,9 @@ herald:
 
   reconciler:
     stale-after: 5m
+
+  outbox:
+    retention: 24h # published rows older than this are deleted
 
   ratelimit:
     otp-reserve: 0.2 # at least 20% token in bucket for OTP stream

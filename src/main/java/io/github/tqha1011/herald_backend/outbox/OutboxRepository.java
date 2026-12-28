@@ -33,6 +33,23 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
     );
 
     /**
+     * Deletes up to {@code limit} rows published before {@code before}, oldest first, and returns how many.
+     * Unpublished rows have no {@code published_at}, so they never match. Several instances can run it at
+     * once, the rows are taken with SKIP LOCKED.
+     */
+    @Modifying
+    @Query(value = """
+            with old as materialized (
+                select id from outbox
+                where published_at < :before
+                order by published_at
+                limit :limit
+                for update skip locked
+            )
+            delete from outbox o using old where o.id = old.id""", nativeQuery = true)
+    int deletePublishedBefore(@Param("before") Instant before, @Param("limit") int limit);
+
+    /**
      * Puts up to {@code limit} retries that are due back into the outbox and returns how many.
      * Clearing {@code next_attempt_at} in the same statement keeps the next round from taking them again.
      */
