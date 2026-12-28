@@ -2,6 +2,7 @@ package io.github.tqha1011.herald_backend.worker;
 
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
+import io.github.tqha1011.herald_backend.metrics.HeraldMetrics;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.notification.DeliveryAttemptRepository;
 import io.github.tqha1011.herald_backend.notification.NotificationRepository;
@@ -72,6 +73,7 @@ public class NotificationWorker {
     private final ProviderCircuitBreakers circuitBreakers;
     private final RateLimitService rateLimitService;
     private final NotificationPublisher notificationPublisher;
+    private final HeraldMetrics metrics;
 
     @Qualifier("secondaryProvider")
     private final ProviderClient secondaryProviderClient;
@@ -247,6 +249,7 @@ public class NotificationWorker {
 
         boolean rateLimit = rateLimitService.tryAcquireToken(integration, streamName);
         if (!rateLimit) {
+            metrics.rateLimited(client.name(), streamName);
             circuitBreaker.record(new Outcome(AttemptOutcome.RATE_LIMITED,
                     0, "rate limit exceeded", null));
             block(item, attemptNo, streamName, "rate limit exceeded for provider " + client.name());
@@ -311,12 +314,33 @@ public class NotificationWorker {
             return rows > 0;
         }));
 
+        // The call was made and its row written, whoever owns the notification now.
+        metrics.providerAttempt(provider, item.channel(), outcome.status());
+
         if (!updated) {
             log.warn("Notification {} attempt {} finished as {} but the row is no longer ours; state left unchanged",
                     id, attemptNo, outcome.status());
             return;
         }
+        countState(item, streamName, state, outcome, now);
         publish(item, streamName, NotificationEvent.Stage.STATE_CHANGED, provider, attemptNo, state.name());
+    }
+
+    /** Only for a state change that committed, so a row that was taken over is not counted twice. */
+    private void countState(DispatchItem item, StreamName streamName, NotificationStatus state, Outcome outcome,
+                            Instant now) {
+        switch (state) {
+            // A replayed one is left out: its age is mostly time spent dead.
+            case SENT -> {
+                if (item.replayedAtAttempt() == 0) {
+                    metrics.dispatched(streamName, Duration.between(item.createdAt(), now));
+                }
+            }
+            case RETRY_WAIT -> metrics.retried(streamName);
+            case DEAD -> metrics.died(streamName, outcome.status() == AttemptOutcome.REJECTED
+                    ? HeraldMetrics.DeadReason.REJECTED : HeraldMetrics.DeadReason.RETRIES_EXHAUSTED);
+            default -> throw new IllegalStateException("A provider call cannot lead to " + state);
+        }
     }
 
     /** Only after the change it reports has committed. */
@@ -345,6 +369,7 @@ public class NotificationWorker {
             log.warn("Notification {} expired but the row is no longer ours", item.notificationId());
             return;
         }
+        metrics.expired(streamName);
         publish(item, streamName, NotificationEvent.Stage.STATE_CHANGED, null, attemptNo,
                 NotificationStatus.EXPIRED.name());
     }
