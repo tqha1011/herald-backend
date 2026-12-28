@@ -4,17 +4,21 @@
 //   k6 run k6/ramp.js
 //   k6 run -e RATES=200,500,1000,2000 -e STEP=15 -e RUN=r1 -e BASE_URL=http://host:8080 k6/ramp.js
 //
+// Several instances: give their URLs with commas in BASE_URL, and each gets the same share.
+//
 // It prints what the API accepted. Dispatch latency per lane is in the database: k6/ramp.sql.
 // Marketing takes minutes to drain after the last step, which is part of the picture.
 import http from 'k6/http';
 import { Counter } from 'k6/metrics';
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
+const BASE_URLS = (__ENV.BASE_URL || 'http://localhost:8080').split(',');
 const RATES = (__ENV.RATES || '200,500,1000,2000').split(',').map(Number);
 const STEP = Number(__ENV.STEP || 15);
 const WARMUP = Number(__ENV.WARMUP || 10);
 const GAP = 3;
 const RUN = __ENV.RUN || String(Date.now());
+// A limit on the memory k6 takes. Requests it has no user for are reported as not sent.
+const MAX_VUS = Number(__ENV.MAX_VUS || 1000);
 
 const accepted = new Counter('accepted');
 
@@ -26,8 +30,8 @@ function scenario(name, rate, seconds, startAt) {
 		duration: `${seconds}s`,
 		startTime: `${startAt}s`,
 		gracefulStop: '10s',
-		preAllocatedVUs: Math.max(50, Math.ceil(rate / 5)),
-		maxVUs: Math.max(200, rate),
+		preAllocatedVUs: Math.min(MAX_VUS, Math.max(50, Math.ceil(rate / 5))),
+		maxVUs: Math.min(MAX_VUS, Math.max(200, rate)),
 		env: { STEP_NAME: name },
 	};
 }
@@ -59,7 +63,7 @@ function pick() {
 
 export default function () {
 	const priority = pick();
-	const res = http.post(`${BASE_URL}/v1/notifications`,
+	const res = http.post(`${BASE_URLS[(__VU + __ITER) % BASE_URLS.length]}/v1/notifications`,
 		JSON.stringify({ channel: 'SMS', priority, recipient: '+84900000000', body: `ramp ${priority}` }),
 		{
 			headers: {
