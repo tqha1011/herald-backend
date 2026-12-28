@@ -52,6 +52,9 @@ herald:
   reconciler:
     stale-after: 5m
 
+  outbox:
+    retention: 24h # published rows older than this are deleted
+
   ratelimit:
     otp-reserve: 0.2 # at least 20% token in bucket for OTP stream
 

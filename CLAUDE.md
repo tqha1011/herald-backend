@@ -29,6 +29,7 @@ One jar, and the role is chosen by **configuration**, not by Spring profiles as 
 Threads and recovery:
 - `RelayLoop` runs one thread per stream (OTP polls every 100 ms, the others every 1 s), so a marketing backlog in the outbox cannot delay an OTP. `WorkerLoop` likewise runs one thread per lane, each with its own permits; a shared worker does not read `txn` before `marketing` as spec 02 says.
 - Due retries (`RelayPool`) and notifications left unfinished for `herald.reconciler.stale-after` (`Reconciler`) go back through the **outbox**, never straight to Redis.
+- `OutboxCleanup` deletes outbox rows published longer ago than `herald.outbox.retention`, a bounded number per run.
 - `NotificationWorker` reclaims stream entries of a dead consumer (`XPENDING` + `XCLAIM`); the row lease and the attempt number fence the old owner. After a failed round the consumer groups are created again, since losing Redis data loses them too.
 - Retry attempts, delay and backoff are per priority (`herald.retry.policies`, full jitter). A dead notification goes to `notif:dlq`; `GET /v1/dlq` lists them and `POST /v1/dlq/{id}/replay` gives a fresh retry budget.
 
