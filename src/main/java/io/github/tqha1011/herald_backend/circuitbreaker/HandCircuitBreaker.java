@@ -21,6 +21,12 @@ public class HandCircuitBreaker implements ProviderCircuitBreaker{
     private final Deque<Boolean> window = new ArrayDeque<>();
     private int failedCount = 0;
 
+    /** OPEN turns into HALF_OPEN only when a call asks for a permit, so without traffic it stays OPEN. */
+    @Override
+    public synchronized CircuitState state() {
+        return state;
+    }
+
     @Override
     public synchronized boolean tryAcquirePermit() {
         Instant now = clock.instant();

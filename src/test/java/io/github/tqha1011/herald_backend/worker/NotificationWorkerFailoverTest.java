@@ -1,6 +1,9 @@
 package io.github.tqha1011.herald_backend.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -18,6 +21,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
+import io.github.tqha1011.herald_backend.circuitbreaker.CircuitState;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
 import io.github.tqha1011.herald_backend.notification.Channel;
@@ -75,8 +79,8 @@ class NotificationWorkerFailoverTest {
 	@BeforeEach
 	void wireBreakers() {
 		sim.configure(new Config(0, 0, 0, 1000, false));
-		when(breakers.forChannel(channelId("primary"))).thenReturn(primary);
-		when(breakers.forChannel(channelId("secondary"))).thenReturn(secondary);
+		when(breakers.forChannel(eq(channelId("primary")), anyString(), any())).thenReturn(primary);
+		when(breakers.forChannel(eq(channelId("secondary")), anyString(), any())).thenReturn(secondary);
 	}
 
 	@AfterEach
@@ -184,6 +188,11 @@ class NotificationWorkerFailoverTest {
 		@Override
 		public synchronized void record(Outcome outcome) {
 			recorded.add(outcome);
+		}
+
+		@Override
+		public CircuitState state() {
+			return open ? CircuitState.OPEN : CircuitState.CLOSED;
 		}
 	}
 }

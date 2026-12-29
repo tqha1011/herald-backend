@@ -15,6 +15,9 @@ public enum StreamName {
 	MARKETING("notif:marketing"),
 	DLQ("notif:dlq");
 
+	/** The consumer group the workers read every stream through. */
+	public static final String GROUP = "workers";
+
 	private final String key;
 
 	public static StreamName of(Priority priority) {

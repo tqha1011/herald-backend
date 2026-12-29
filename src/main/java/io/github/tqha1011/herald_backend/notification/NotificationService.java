@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import io.github.tqha1011.herald_backend.metrics.HeraldMetrics;
 import io.github.tqha1011.herald_backend.notification.exception.IdempotencyConflictException;
 import io.github.tqha1011.herald_backend.notification.exception.NotificationNotFoundException;
 import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
@@ -29,6 +30,7 @@ public class NotificationService {
 	private final DeliveryAttemptRepository attempts;
 	private final TransactionTemplate tx;
 	private final NotificationPublisher publisher;
+	private final HeraldMetrics metrics;
 
 	/**
 	 * Creates the notification and its outbox row in one transaction, or returns the original when
@@ -48,7 +50,8 @@ public class NotificationService {
 			// Not @Transactional on this method: the unique-constraint failure must surface after the
 			// insert transaction rolled back, so the re-read below runs in a clean one.
 			Notification created = tx.execute(status -> insert(request, hash));
-			// Committed by now. A repeated request returns earlier or lands below, so it is not announced again.
+			// Committed by now. A repeated request returns earlier or lands below, so it is not counted or announced again.
+			metrics.accepted(created.getPriority(), created.getChannel());
 			publisher.publish(NotificationEvent.of(created.getPublicId(), StreamName.of(created.getPriority()),
 					NotificationEvent.Stage.ACCEPTED, null, null, null));
 			return created;

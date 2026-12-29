@@ -13,7 +13,8 @@ public record DispatchItem(Long notificationId,
                            NotificationPayload payload,
                            int attemptCount,
                            int replayedAtAttempt,
-                           Instant expiresAt) {
+                           Instant expiresAt,
+                           Instant createdAt) {
     public String body() {
         return payload.body();
     }
