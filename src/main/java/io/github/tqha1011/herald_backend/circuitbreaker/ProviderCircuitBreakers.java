@@ -6,6 +6,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Component;
 
+import io.github.tqha1011.herald_backend.metrics.HeraldMetrics;
+import io.github.tqha1011.herald_backend.notification.Channel;
+
 import lombok.RequiredArgsConstructor;
 
 /**
@@ -18,10 +21,16 @@ public class ProviderCircuitBreakers {
 
 	private final CircuitBreakerProperties properties;
 	private final Clock clock;
+	private final HeraldMetrics metrics;
 	private final Map<Long, ProviderCircuitBreaker> breakers = new ConcurrentHashMap<>();
 
-	public ProviderCircuitBreaker forChannel(long providerChannelId) {
-		return breakers.computeIfAbsent(providerChannelId, this::create);
+	/** {@code provider} and {@code channel} name the breaker in its metric, the row id is what keys it. */
+	public ProviderCircuitBreaker forChannel(long providerChannelId, String provider, Channel channel) {
+		return breakers.computeIfAbsent(providerChannelId, id -> {
+			ProviderCircuitBreaker breaker = create(id);
+			metrics.circuitState(provider, channel, breaker::state);
+			return breaker;
+		});
 	}
 
 	private ProviderCircuitBreaker create(long providerChannelId) {

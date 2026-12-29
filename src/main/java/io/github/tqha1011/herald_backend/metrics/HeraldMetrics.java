@@ -3,15 +3,18 @@ package io.github.tqha1011.herald_backend.metrics;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.springframework.stereotype.Component;
 
+import io.github.tqha1011.herald_backend.circuitbreaker.CircuitState;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
 import io.github.tqha1011.herald_backend.notification.Channel;
 import io.github.tqha1011.herald_backend.notification.Priority;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PostConstruct;
@@ -100,6 +103,23 @@ public class HeraldMetrics {
 	/** Time from {@code created_at} to {@code SENT}. */
 	public void dispatched(StreamName lane, Duration latency) {
 		dispatchTimer(lane).record(latency);
+	}
+
+	/** Registers the gauge of one breaker. {@code state} is read at every scrape. */
+	public void circuitState(String provider, Channel channel, Supplier<CircuitState> state) {
+		Gauge.builder("herald.provider.circuit.state", () -> code(state.get()))
+				.tag("provider", provider)
+				.tag("channel", channel.name())
+				.register(meterRegistry);
+	}
+
+	/** Spelled out: the order of the enum is not the order from healthy to broken. */
+	private static int code(CircuitState state) {
+		return switch (state) {
+			case CLOSED -> 0;
+			case HALF_OPEN -> 1;
+			case OPEN -> 2;
+		};
 	}
 
 	// Each of these returns the registered meter when there already is one.

@@ -166,6 +166,21 @@ abstract class ProviderCircuitBreakerContractTest {
 		assertThat(granted.get()).isEqualTo(PROBES);
 	}
 
+	@Test
+	void stateFollowsTheBreaker() {
+		assertThat(breaker.state()).isEqualTo(CircuitState.CLOSED);
+
+		open();
+		assertThat(breaker.state()).isEqualTo(CircuitState.OPEN);
+
+		clock.advance(WAIT.plusMillis(1));
+		takeAllProbes();
+		assertThat(breaker.state()).isEqualTo(CircuitState.HALF_OPEN);
+
+		record(AttemptOutcome.OK, PROBES);
+		assertThat(breaker.state()).isEqualTo(CircuitState.CLOSED);
+	}
+
 	void record(AttemptOutcome status, int times) {
 		for (int i = 0; i < times; i++) {
 			breaker.record(new Outcome(status, 1, null, null));

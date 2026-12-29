@@ -213,7 +213,8 @@ public class NotificationWorker {
         }
 
         ProviderChannel integration = integrationFor(providerClient, item);
-        var circuitBreaker = circuitBreakers.forChannel(integration.getId());
+        var circuitBreaker = circuitBreakers.forChannel(
+                integration.getId(), providerClient.name(), item.channel());
 
         if (!circuitBreaker.tryAcquirePermit()) {
             log.warn("Circuit breaker for {} is open, failing over attempt {} of notification {}",
@@ -227,7 +228,8 @@ public class NotificationWorker {
     /** Sends through the secondary. If its breaker refuses too, nothing is called and the item waits. */
     private void failOver(DispatchItem item, StreamName streamName, int attemptNo) {
         ProviderChannel secondIntegration = integrationFor(secondaryProviderClient, item);
-        var circuitBreaker = circuitBreakers.forChannel(secondIntegration.getId());
+        var circuitBreaker = circuitBreakers.forChannel(
+                secondIntegration.getId(), secondaryProviderClient.name(), item.channel());
 
         if (!circuitBreaker.tryAcquirePermit()) {
             block(item, attemptNo, streamName, "circuit breaker open for secondary provider");

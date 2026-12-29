@@ -35,6 +35,16 @@ public class ResilienceCircuitBreaker implements ProviderCircuitBreaker {
 	}
 
 	@Override
+	public CircuitState state() {
+		return switch (delegate.getState()) {
+			case OPEN, FORCED_OPEN -> CircuitState.OPEN;
+			case HALF_OPEN -> CircuitState.HALF_OPEN;
+			// The other states of the library let every call through.
+			default -> CircuitState.CLOSED;
+		};
+	}
+
+	@Override
 	public boolean tryAcquirePermit() {
 		return delegate.tryAcquirePermission();
 	}

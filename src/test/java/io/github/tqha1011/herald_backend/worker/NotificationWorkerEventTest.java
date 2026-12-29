@@ -2,7 +2,9 @@ package io.github.tqha1011.herald_backend.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -23,6 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
+import io.github.tqha1011.herald_backend.circuitbreaker.CircuitState;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
 import io.github.tqha1011.herald_backend.notification.Channel;
@@ -79,7 +82,7 @@ class NotificationWorkerEventTest {
 	@BeforeEach
 	void wire() {
 		sim.configure(new Config(0, 0, 0, 1000, false));
-		when(breakers.forChannel(anyLong())).thenReturn(new ProviderCircuitBreaker() {
+		when(breakers.forChannel(anyLong(), anyString(), any())).thenReturn(new ProviderCircuitBreaker() {
 			@Override
 			public boolean tryAcquirePermit() {
 				if (open) {
@@ -91,6 +94,11 @@ class NotificationWorkerEventTest {
 			@Override
 			public void record(Outcome outcome) {
 				meanwhile.run();
+			}
+
+			@Override
+			public CircuitState state() {
+				return open ? CircuitState.OPEN : CircuitState.CLOSED;
 			}
 		});
 	}

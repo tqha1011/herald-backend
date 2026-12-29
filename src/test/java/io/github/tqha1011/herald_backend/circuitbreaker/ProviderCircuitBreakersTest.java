@@ -10,27 +10,30 @@ import java.util.concurrent.Executors;
 
 import org.junit.jupiter.api.Test;
 
+import io.github.tqha1011.herald_backend.metrics.HeraldMetrics;
 import io.github.tqha1011.herald_backend.notification.AttemptOutcome;
+import io.github.tqha1011.herald_backend.notification.Channel;
 import io.github.tqha1011.herald_backend.provider.Outcome;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 class ProviderCircuitBreakersTest {
 
 	// One failure is enough to open, which keeps the tests about who shares a breaker.
-	private final ProviderCircuitBreakers breakers = new ProviderCircuitBreakers(
-			properties(CircuitBreakerType.HAND), Clock.systemUTC());
+	private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+	private final ProviderCircuitBreakers breakers = breakersOf(CircuitBreakerType.HAND);
 
 	@Test
 	void aChannelRemembersItsFailures() {
 		fail(1L);
 
-		assertThat(breakers.forChannel(1L).tryAcquirePermit()).isFalse();
+		assertThat(breakers.forChannel(1L, "primary", Channel.SMS).tryAcquirePermit()).isFalse();
 	}
 
 	@Test
 	void oneChannelOpeningLeavesTheOthersClosed() {
 		fail(1L);
 
-		assertThat(breakers.forChannel(2L).tryAcquirePermit()).isTrue();
+		assertThat(breakers.forChannel(2L, "primary", Channel.EMAIL).tryAcquirePermit()).isTrue();
 	}
 
 	@Test
@@ -42,7 +45,7 @@ class ProviderCircuitBreakersTest {
 			for (int i = 0; i < 200; i++) {
 				executor.submit(() -> {
 					start.await();
-					seen.add(breakers.forChannel(1L));
+					seen.add(breakers.forChannel(1L, "primary", Channel.SMS));
 					return null;
 				});
 			}
@@ -54,11 +57,30 @@ class ProviderCircuitBreakersTest {
 
 	@Test
 	void theConfiguredTypePicksTheImplementation() {
-		assertThat(breakers.forChannel(1L)).isInstanceOf(HandCircuitBreaker.class);
+		assertThat(breakers.forChannel(1L, "primary", Channel.SMS)).isInstanceOf(HandCircuitBreaker.class);
 
-		var library = new ProviderCircuitBreakers(properties(CircuitBreakerType.RESILIENCE4J), Clock.systemUTC());
+		var library = breakersOf(CircuitBreakerType.RESILIENCE4J);
 
-		assertThat(library.forChannel(1L)).isInstanceOf(ResilienceCircuitBreaker.class);
+		assertThat(library.forChannel(1L, "primary", Channel.SMS)).isInstanceOf(ResilienceCircuitBreaker.class);
+	}
+
+	@Test
+	void eachBreakerHasAGaugeOfItsState() {
+		breakers.forChannel(1L, "primary", Channel.SMS);
+		assertThat(stateGauge()).isZero();
+
+		fail(1L);
+
+		assertThat(stateGauge()).isEqualTo(2);
+	}
+
+	private double stateGauge() {
+		return registry.get("herald.provider.circuit.state")
+				.tags("provider", "primary", "channel", "SMS").gauge().value();
+	}
+
+	private ProviderCircuitBreakers breakersOf(CircuitBreakerType type) {
+		return new ProviderCircuitBreakers(properties(type), Clock.systemUTC(), new HeraldMetrics(registry));
 	}
 
 	private static CircuitBreakerProperties properties(CircuitBreakerType type) {
@@ -66,6 +88,6 @@ class ProviderCircuitBreakersTest {
 	}
 
 	private void fail(long providerChannelId) {
-		breakers.forChannel(providerChannelId).record(new Outcome(AttemptOutcome.ERROR, 1, null, null));
+		breakers.forChannel(providerChannelId, "primary", Channel.SMS).record(new Outcome(AttemptOutcome.ERROR, 1, null, null));
 	}
 }
