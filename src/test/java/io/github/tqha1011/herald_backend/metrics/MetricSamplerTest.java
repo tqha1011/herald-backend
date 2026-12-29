@@ -2,14 +2,11 @@ package io.github.tqha1011.herald_backend.metrics;
 
 import io.github.tqha1011.herald_backend.TestcontainersConfiguration;
 import io.github.tqha1011.herald_backend.notification.*;
-import io.github.tqha1011.herald_backend.outbox.OutboxEntry;
 import io.github.tqha1011.herald_backend.outbox.OutboxRelay;
-import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.connection.stream.Consumer;
@@ -20,8 +17,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.time.Duration;
-import java.time.Instant;
 import java.util.UUID;
 
 @SpringBootTest
@@ -69,7 +64,7 @@ public class MetricSamplerTest {
                 Priority.OTP, "+84901234567", new NotificationPayload("hello", null), null));
         relay.publishBatch(StreamName.OTP.key());
         sampler.sample();
-        assertThat(depth("OTP")).isEqualTo(before + 1); // 1 message in lag 
+        assertThat(depth("OTP")).isEqualTo(before + 1); // 1 message in lag 4
 
         redis.opsForStream().read(Consumer.from(StreamName.GROUP, "sampler-test"),
                 StreamOffset.create(StreamName.OTP.key(), ReadOffset.lastConsumed()));
