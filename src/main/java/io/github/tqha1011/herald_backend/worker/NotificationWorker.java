@@ -1,5 +1,7 @@
 package io.github.tqha1011.herald_backend.worker;
 
+import static io.github.tqha1011.herald_backend.queue.StreamName.GROUP;
+
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreaker;
 import io.github.tqha1011.herald_backend.circuitbreaker.ProviderCircuitBreakers;
 import io.github.tqha1011.herald_backend.metrics.HeraldMetrics;
@@ -59,7 +61,6 @@ public class NotificationWorker {
 
     private static final Duration LEASE = Duration.ofSeconds(30);
     private static final long MAX_RETRY_DELAY_MS = 60_000;
-    private static final String GROUP = "workers";
     private static final Duration MIN_IDLE = Duration.ofSeconds(60);
     private final DispatchRepository dispatchRepository;
     private final ProviderClient providerClient;

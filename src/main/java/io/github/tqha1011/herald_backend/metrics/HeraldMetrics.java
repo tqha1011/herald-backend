@@ -105,6 +105,19 @@ public class HeraldMetrics {
 		dispatchTimer(lane).record(latency);
 	}
 
+	/** Registers the gauge for the oldest message stuck in queue */
+	public void outboxLag(StreamName streamName, Supplier<Number> seconds){
+		Gauge.builder("herald.outbox.lag.seconds", seconds)
+				.tag("stream", streamName.name())
+				.register(meterRegistry);
+	}
+
+	public void queueDepth(StreamName streamName, Supplier<Number> depth){
+		Gauge.builder("herald.queue.depth", depth)
+				.tag("stream", streamName.name())
+				.register(meterRegistry);
+	}
+
 	/** Registers the gauge of one breaker. {@code state} is read at every scrape. */
 	public void circuitState(String provider, Channel channel, Supplier<CircuitState> state) {
 		Gauge.builder("herald.provider.circuit.state", () -> code(state.get()))

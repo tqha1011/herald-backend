@@ -7,6 +7,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 
 public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
 
@@ -99,4 +100,13 @@ public interface OutboxRepository extends JpaRepository<OutboxEntry, Long> {
             insert into outbox (notification_id, stream)
             select id, 'notif:' || lower(priority) from stale""", nativeQuery = true)
     int reconciler(@Param("now") Instant now, @Param("until") Instant until, @Param("limit") int limit);
+
+    @Query(value = """
+            select cast(extract(epoch from :now - created_at) as double precision)
+            from outbox
+            where published_at is null and stream = :stream
+            order by id
+            limit 1
+            """, nativeQuery = true)
+    Optional<Double> oldestUnpublishedAge(@Param("stream") String stream, @Param("now") Instant now);
 }

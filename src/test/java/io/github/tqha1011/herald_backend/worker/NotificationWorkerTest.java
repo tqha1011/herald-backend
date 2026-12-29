@@ -303,7 +303,7 @@ class NotificationWorkerTest {
 		}
 		// Another consumer takes the entry and never acknowledges it.
 		var ops = redis.opsForStream();
-		var mine = ops.read(Consumer.from("workers", "dead"), StreamReadOptions.empty().count(1000),
+		var mine = ops.read(Consumer.from(StreamName.GROUP, "dead"), StreamReadOptions.empty().count(1000),
 						StreamOffset.create(StreamName.TXN.key(), ReadOffset.lastConsumed()))
 				.stream()
 				.filter(r -> n.getId().toString().equals(r.getValue().get("notificationId")))
@@ -315,13 +315,13 @@ class NotificationWorkerTest {
 		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENDING);
 
 		// Age the entry instead of waiting out the minimum idle time.
-		ops.claim(StreamName.TXN.key(), "workers", "dead",
+		ops.claim(StreamName.TXN.key(), StreamName.GROUP, "dead",
 				XClaimOptions.minIdle(Duration.ZERO).ids(mine).idle(Duration.ofMinutes(2)));
 		worker.reclaimStale(StreamName.TXN);
 		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
 
 		assertThat(reload(n).getStatus()).isEqualTo(NotificationStatus.SENT);
-		assertThat(ops.pending(StreamName.TXN.key(), "workers", Range.closed(mine.getValue(), mine.getValue()), 1))
+		assertThat(ops.pending(StreamName.TXN.key(), StreamName.GROUP, Range.closed(mine.getValue(), mine.getValue()), 1))
 				.isEmpty();
 	}
 
@@ -365,7 +365,7 @@ class NotificationWorkerTest {
 		assertThat(attemptsOf(n)).hasSize(1);
 		assertThat(sim.ledger()).containsEntry(n.getPublicId(), 1L);
 		assertThat(copies).allSatisfy(e -> assertThat(redis.opsForStream().pending(
-				StreamName.TXN.key(), "workers", Range.closed(e.getId().getValue(), e.getId().getValue()), 1))
+				StreamName.TXN.key(), StreamName.GROUP, Range.closed(e.getId().getValue(), e.getId().getValue()), 1))
 				.isEmpty());
 	}
 
