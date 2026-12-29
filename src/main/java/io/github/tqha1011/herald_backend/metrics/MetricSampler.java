@@ -1,5 +1,7 @@
 package io.github.tqha1011.herald_backend.metrics;
 
+import io.github.tqha1011.herald_backend.notification.NotificationRepository;
+import io.github.tqha1011.herald_backend.notification.NotificationStatus;
 import io.github.tqha1011.herald_backend.outbox.OutboxRepository;
 import io.github.tqha1011.herald_backend.queue.StreamName;
 import jakarta.annotation.PostConstruct;
@@ -23,11 +25,15 @@ public class MetricSampler {
 
     private final Map<StreamName, AtomicReference<Double>> lag = new EnumMap<>(StreamName.class);
     private final Map<StreamName, AtomicReference<Double>> queueDepth = new EnumMap<>(StreamName.class);
+    private final Map<NotificationStatus, AtomicReference<Double>> notificationStatus = new EnumMap<>(NotificationStatus.class);
     private static final List<StreamName> LANES =
             List.of(StreamName.OTP, StreamName.TXN, StreamName.MARKETING);
+    private static final List<NotificationStatus> STATUSES =
+            List.of(NotificationStatus.SENDING, NotificationStatus.RETRY_WAIT, NotificationStatus.DEAD);
     private final HeraldMetrics metrics;
     private final OutboxRepository outboxRepository;
     private final StringRedisTemplate redisTemplate;
+    private final NotificationRepository notificationRepository;
 
     @PostConstruct
     void register(){
@@ -39,6 +45,12 @@ public class MetricSampler {
             var depthValue = new AtomicReference<>(Double.NaN);
             queueDepth.put(streamName, depthValue);
             metrics.queueDepth(streamName, depthValue::get);
+        }
+
+        for(NotificationStatus status : STATUSES){
+            var value = new AtomicReference<>(Double.NaN);
+            notificationStatus.put(status, value);
+            metrics.notificationStatus(status, value::get);
         }
     }
 
@@ -67,6 +79,17 @@ public class MetricSampler {
                 doubleAtomicReference.set(Double.NaN);
             }
         });
+
+        try {
+            var counts = notificationRepository.countCurrent();
+            notificationStatus.get(NotificationStatus.SENDING).set((double) counts.getSending());
+            notificationStatus.get(NotificationStatus.RETRY_WAIT).set((double) counts.getRetryWait());
+            notificationStatus.get(NotificationStatus.DEAD).set((double) counts.getDead());
+        }
+        catch (Exception e) {
+            log.warn("Could not sample the current notification counts", e);
+            notificationStatus.values().forEach(box -> box.set(Double.NaN));
+        }
     }
 
     /** Returns the number of messages in the Redis stream that have not been acknowledged by any worker. */
