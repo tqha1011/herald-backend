@@ -277,9 +277,9 @@ Testcontainers, k6, Docker, GitHub Actions.
 
 | | |
 |---|---|
-| Done | API and outbox, priority lanes, retry, DLQ and crash recovery, OTP quota, failover, control room |
-| In progress | Observability and performance work |
-| Planned | Deployment to a single VPS, a kill test anyone can reproduce |
+| Done | API and outbox, priority lanes, retry, DLQ and crash recovery, OTP quota, failover, control room, metrics, dashboard and alerts, a kill test run with one command |
+| In progress | Performance work |
+| Planned | CI/CD and deployment to a single server |
 
 Herald is a study of the hard parts, not a product you can deploy as it stands. The providers are
 simulated, the API has no authentication and `/sim` is open. Real SMS, templates, an admin UI, Kafka and

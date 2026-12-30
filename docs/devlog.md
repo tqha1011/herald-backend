@@ -85,3 +85,67 @@ One entry per phase: what changed, what the numbers were, what surprised me.
 **Known gaps carried forward**
 - `provider_channels.dedupe` is not wired to the simulator.
 
+
+## Phase 4: OTP quota, failover, SSE, demo page (2026-12-27)
+
+**What changed**
+- A second provider (`secondary`), and a circuit breaker per (provider, channel). When the primary's
+  breaker refuses, the worker sends through the secondary. When both refuse, the notification waits
+  without using up its retry budget.
+- Two breakers behind one interface, chosen by `herald.circuit-breaker.type`: a hand-written one first,
+  to understand the mechanism, then Resilience4j. They share one contract test.
+- A Redis Lua token bucket per provider integration keeps a share of the rate limit for OTP
+  (`herald.ratelimit.otp-reserve`, 20%).
+- The API and the workers publish each step to Redis, and `GET /v1/stream` sends it on as SSE.
+- A demo page (`web/`, Vite and React) with an adjustable rush hour and controls to break a provider.
+
+**Exit check**
+- Primary down, failover and half-open recovery, with both breakers: `NotificationWorkerFailoverTest`,
+  passing.
+
+**What surprised me**
+- The two breakers differ on a failed probe: the hand-written one opens again at once, Resilience4j
+  after all the probes have answered.
+
+**Known gaps carried forward**
+- Breaker state is per instance.
+- The two providers de-duplicate separately, so a failover after a timeout can deliver twice.
+- The two breakers have been compared by tests only, not by numbers under load.
+- `/sim/*` and `/v1/dlq` have no authentication.
+
+## Phase 5: performance and observability (in progress, 2026-12-30)
+
+**What changed**
+- A k6 ramp (`k6/ramp.js`), and the database pool raised from 10 to 30 connections.
+- Published outbox rows are deleted after a day.
+- Metrics on `/actuator/prometheus`; Prometheus and Grafana in `ops/compose-observability.yml`, with a
+  provisioned dashboard, alert rules and a runbook per alert (`docs/runbooks/`).
+- A breaker now reports `HALF_OPEN` once its wait is over, whether or not anything has asked it.
+- The kill test runs with one command and says `PASS` or `FAIL`.
+
+**Numbers** (medians of 3 runs, at 2,000 req/s)
+
+| | Pool 10 | Pool 30 |
+|---|---|---|
+| Accepted req/s | 1,781 | 2,000 |
+| OTP dispatch p95 (ms) | 15,018 | 830 |
+| TXN dispatch p95 (ms) | 21,969 | 6,656 |
+
+- Why: the API, the relay and the workers share one pool, and with 10 connections they queued for each
+  other. Giving OTP 30 slots instead of 10, with the pool left at 10, helped much less (OTP p95 5,181 ms).
+- [Ramp](results/2026-12-27-ramp.md), [pool and OTP slots](results/2026-12-28-pool-and-otp-slots.md),
+  [one instance against three](results/2026-12-28-instances.md), [alert drill](results/2026-12-29-alert-drill.md).
+
+**What surprised me**
+- The first drill left the secondary's breaker reported `OPEN` until the app was stopped: it is only
+  asked while the primary refuses, so nothing moved it on, and the alert kept firing.
+- With both providers failing 40% of calls, nothing died and the DLQ alert stayed quiet: both breakers
+  opened, 10,349 notifications were accepted against 641 provider calls, and the rest waited in
+  `RETRY_WAIT` (up to 9,054). At 20% the alert did fire.
+
+**Known gaps carried forward**
+- Virtual threads are on, but not compared with platform threads (B6). `spring.threads.virtual.enabled=false`
+  does not switch the relay and worker threads, which are created as virtual in code.
+- No cache has been evaluated.
+- Alerts show in Grafana only; nothing sends them anywhere. Their thresholds are starting values.
+- "OTP stuck in the outbox" has not been drilled (it needs Redis stopped).
