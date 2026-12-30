@@ -3,27 +3,29 @@
 lost or sent twice, with provider dedupe off and on.
 
 Instance A is the API, the provider simulator and a MARKETING worker. Instance B is the TXN worker
-that gets killed; A stays up, because the simulator's ledger lives in its memory. It truncates the
-database and flushes Redis, so give it throwaway containers:
+that gets killed; A stays up, because the simulator's ledger lives in its memory.
 
-  docker run -d --name herald-bench-pg -p 127.0.0.1:5440:5432 -e POSTGRES_DB=bench \\
-    -e POSTGRES_USER=bench -e POSTGRES_PASSWORD=bench postgres:17.11-alpine
-  docker run -d --name herald-bench-redis -p 127.0.0.1:6390:6379 redis:8.6.1-alpine \\
-    redis-server --requirepass secret
-  ./mvnw package -DskipTests
-  python3 k6/killtest.py          # about 20 minutes; --quick for one run of each
-  docker rm -fv herald-bench-pg herald-bench-redis
+  python3 k6/killtest.py          # about 12 minutes
+  python3 k6/killtest.py --quick  # one run of each, about 4 minutes
 
+Needs Docker, Java 21, k6, and ports 8080 and 8081 free. It builds the jar (mvnw clean package, so
+stop any app running from target/), starts its own throwaway Postgres and Redis, and removes them.
+
+Exits 1 if a notification was lost, or was delivered twice with provider dedupe on.
 Results and logs land in target/killtest.
 """
-import glob, json, os, shutil, subprocess, sys, time, urllib.request
+import glob, json, os, shutil, socket, subprocess, sys, time, urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(REPO, "target", "killtest")
-os.makedirs(OUT, exist_ok=True)
-shutil.copy(glob.glob(os.path.join(REPO, "target", "herald-backend-*.jar"))[0], os.path.join(OUT, "app.jar"))
 RUNS = 1 if "--quick" in sys.argv else 3
 RATE, DURATION_S, KILL_AFTER_S, DOWN_S, LATENCY_MS = 40, 60, 20, 5, 500
+CONTAINERS = {
+    "herald-bench-pg": ["-p", "127.0.0.1:5440:5432", "-e", "POSTGRES_DB=bench", "-e", "POSTGRES_USER=bench",
+                        "-e", "POSTGRES_PASSWORD=bench", "postgres:17.11-alpine"],
+    "herald-bench-redis": ["-p", "127.0.0.1:6390:6379", "redis:8.6.1-alpine", "redis-server",
+                           "--requirepass", "secret"],
+}
 
 def sh(*args):
     r = subprocess.run(args, capture_output=True, text=True)
@@ -40,6 +42,52 @@ def rcli(*a):
 
 def log(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
+
+def require_free(port):
+    # Otherwise wait_up would be answered by someone else's app and the numbers would be theirs.
+    with socket.socket() as s:
+        if s.connect_ex(("localhost", port)) == 0:
+            raise SystemExit(f"port {port} is in use: stop what is listening there first")
+
+def start_containers(created):
+    for name, args in CONTAINERS.items():
+        if sh("docker", "ps", "-aq", "-f", f"name=^{name}$"):
+            raise SystemExit(f"{name} already exists. Remove it first: docker rm -fv {name}")
+        sh("docker", "run", "-d", "--name", name, *args)
+        created.append(name)
+    for _ in range(60):
+        try:
+            sh("docker", "exec", "herald-bench-pg", "pg_isready", "-h", "localhost", "-U", "bench", "-d", "bench")
+            rcli("PING")
+            return
+        except RuntimeError:
+            time.sleep(1)
+    raise RuntimeError("Postgres or Redis did not come up")
+
+def build():
+    log("building the jar")
+    subprocess.run([os.path.join(REPO, "mvnw"), "-q", "clean", "package", "-DskipTests"], cwd=REPO, check=True)
+    os.makedirs(OUT, exist_ok=True)
+    shutil.copy(glob.glob(os.path.join(REPO, "target", "herald-backend-*.jar"))[0], os.path.join(OUT, "app.jar"))
+
+def failures(results):
+    found = []
+    for mode, runs in results.items():
+        for i, r in enumerate(runs, 1):
+            bad = [k for k in ("not_sent", "sent_but_never_delivered", "pending_at_end") if r[k]]
+            if r["recovery_s"] is None:
+                bad.append("never recovered")
+            if mode == "on" and r["delivered_twice"]:
+                bad.append("delivered_twice")
+            if bad:
+                found.append(f"dedupe {mode}, run {i}: {', '.join(bad)}")
+    return found
+
+def table(results):
+    print("\n| | dedupe off | dedupe on |\n|---|---|---|")
+    for key in results["off"][0]:
+        cells = [", ".join(str(r[key]) for r in results[mode]) for mode in ("off", "on")]
+        print(f"| {key} | {cells[0]} | {cells[1]} |")
 
 def start_app(name, port, streams, consumer):
     args = ["java", "-jar", f"{OUT}/app.jar",
@@ -118,11 +166,26 @@ def run(name, dedupe):
         for a in apps.values():
             a.wait(timeout=60)
 
-results = {"off": [], "on": []}
-for i in range(1, RUNS + 1):
-    for mode in ("off", "on"):
-        log(f"dedupe {mode}, run {i}")
-        results[mode].append(run(f"{mode}-{i}", mode == "on"))
-        log(json.dumps(results[mode][-1]))
-        json.dump(results, open(f"{OUT}/results.json", "w"), indent=2)
-log("done")
+def main():
+    require_free(8080)
+    require_free(8081)
+    created = []
+    try:
+        start_containers(created)
+        build()
+        results = {"off": [], "on": []}
+        for i in range(1, RUNS + 1):
+            for mode in ("off", "on"):
+                log(f"dedupe {mode}, run {i}")
+                results[mode].append(run(f"{mode}-{i}", mode == "on"))
+                log(json.dumps(results[mode][-1]))
+                json.dump(results, open(f"{OUT}/results.json", "w"), indent=2)
+    finally:
+        for name in created:
+            sh("docker", "rm", "-fv", name)
+    table(results)
+    found = failures(results)
+    print("\n" + ("FAIL\n" + "\n".join(found) if found else "PASS"))
+    sys.exit(1 if found else 0)
+
+main()
