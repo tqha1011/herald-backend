@@ -221,7 +221,7 @@ Metrics are on `/actuator/prometheus`.
 | Area | Metrics |
 |---|---|
 | Traffic | `herald_notifications_accepted_total`, `herald_dispatch_latency_seconds` |
-| Queues | `herald_outbox_lag_seconds`, `herald_queue_depth` |
+| Queues | `herald_outbox_lag_seconds`, `herald_queue_depth`, `herald_notifications_status`, `herald_worker_inflight` |
 | Providers | `herald_provider_attempts_total`, `herald_provider_circuit_state`, `herald_ratelimit_denied_total` |
 | Failures | `herald_retries_total`, `herald_dlq_total`, `herald_expired_total` |
 
@@ -229,7 +229,11 @@ Metrics are on `/actuator/prometheus`.
 docker compose -f ops/compose-observability.yml up -d     # Prometheus :9090, Grafana :3000
 ```
 
-Dashboards and alerts are still being built.
+Grafana opens without a login and loads the **Herald** dashboard from `ops/grafana/dashboards/`: <http://localhost:3000/d/herald>. Alert rules are in `ops/grafana/provisioning/alerting/`, each with a runbook in [`docs/runbooks/`](docs/runbooks/). They show in Grafana only; no contact point sends them anywhere yet.
+
+<p align="center">
+  <img src="docs/assets/dashboard.png" alt="The Herald dashboard during a load test: service levels, where messages are waiting, traffic and latency per priority lane, provider outcomes and a circuit breaker opening and closing" width="100%">
+</p>
 
 ## Configuration
 
@@ -273,9 +277,9 @@ Testcontainers, k6, Docker, GitHub Actions.
 
 | | |
 |---|---|
-| Done | API and outbox, priority lanes, retry, DLQ and crash recovery, OTP quota, failover, control room |
-| In progress | Observability and performance work |
-| Planned | Deployment to a single VPS, a kill test anyone can reproduce |
+| Done | API and outbox, priority lanes, retry, DLQ and crash recovery, OTP quota, failover, control room, metrics, dashboard and alerts, a kill test run with one command |
+| In progress | Performance work |
+| Planned | CI/CD and deployment to a single server |
 
 Herald is a study of the hard parts, not a product you can deploy as it stands. The providers are
 simulated, the API has no authentication and `/sim` is open. Real SMS, templates, an admin UI, Kafka and

@@ -21,9 +21,16 @@ public class HandCircuitBreaker implements ProviderCircuitBreaker{
     private final Deque<Boolean> window = new ArrayDeque<>();
     private int failedCount = 0;
 
-    /** OPEN turns into HALF_OPEN only when a call asks for a permit, so without traffic it stays OPEN. */
+    /**
+     * HALF_OPEN as soon as the wait is over, whether or not anyone has asked: the standby is only asked
+     * while the primary refuses, and would be reported OPEN for as long as the primary stays healthy.
+     * Reading it changes nothing; the move itself is made by {@link #tryAcquirePermit()}.
+     */
     @Override
     public synchronized CircuitState state() {
+        if (state == CircuitState.OPEN && !clock.instant().isBefore(openedAt.plus(properties.waitDuration()))) {
+            return CircuitState.HALF_OPEN;
+        }
         return state;
     }
 

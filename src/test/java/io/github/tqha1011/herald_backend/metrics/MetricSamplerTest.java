@@ -40,6 +40,9 @@ public class MetricSamplerTest {
     @Autowired
     OutboxRelay relay;
 
+    @Autowired
+    NotificationRepository notifications;
+
 
     @Test
     void outboxUnpublishedIsInGauge() {
@@ -72,11 +75,48 @@ public class MetricSamplerTest {
         assertThat(depth("OTP")).isEqualTo(before + 1); // still 1 because the message is pending
     }
 
+    @Test
+    void notificationStatusCountsSendingRetryWaitAndDead() {
+        sampler.sample();
+        double beforeSending = status(NotificationStatus.SENDING);
+        double beforeRetryWait = status(NotificationStatus.RETRY_WAIT);
+        double beforeDead = status(NotificationStatus.DEAD);
+
+        save(NotificationStatus.SENDING);
+        save(NotificationStatus.RETRY_WAIT);
+        save(NotificationStatus.RETRY_WAIT);
+        save(NotificationStatus.DEAD);
+        save(NotificationStatus.DEAD);
+        save(NotificationStatus.DEAD);
+        sampler.sample();
+
+        assertThat(status(NotificationStatus.SENDING)).isEqualTo(beforeSending + 1);
+        assertThat(status(NotificationStatus.RETRY_WAIT)).isEqualTo(beforeRetryWait + 2);
+        assertThat(status(NotificationStatus.DEAD)).isEqualTo(beforeDead + 3);
+    }
+
     private double lag(String stream) {
         return meterRegistry.get("herald.outbox.lag.seconds").tag("stream", stream).gauge().value();
     }
 
     private double depth(String stream) {
         return meterRegistry.get("herald.queue.depth").tag("stream", stream).gauge().value();
+    }
+
+    private double status(NotificationStatus status) {
+        return meterRegistry.get("herald.notifications.status").tag("status", status.name()).gauge().value();
+    }
+
+    private void save(NotificationStatus status) {
+        notifications.saveAndFlush(Notification.builder()
+                .clientId("sampler-test")
+                .idempotencyKey(UUID.randomUUID().toString())
+                .requestHash(new byte[32])
+                .channel(Channel.SMS)
+                .priority(Priority.TXN)
+                .recipient("+84901234567")
+                .payload(new NotificationPayload("hello", null))
+                .status(status)
+                .build());
     }
 }

@@ -181,7 +181,27 @@ abstract class ProviderCircuitBreakerContractTest {
 		assertThat(breaker.state()).isEqualTo(CircuitState.CLOSED);
 	}
 
-	void record(AttemptOutcome status, int times) {
+/** The standby is only asked while the primary refuses, so its state must not wait for a caller. */
+	@Test
+	void stateShowsHalfOpenOnceTheWaitHasPassedEvenIfNobodyAsks() {
+		open();
+
+		clock.advance(WAIT.minusMillis(1));
+		assertThat(breaker.state()).isEqualTo(CircuitState.OPEN);
+
+		clock.advance(PAST_THE_EDGE);
+		assertThat(breaker.state()).isEqualTo(CircuitState.HALF_OPEN);
+
+		// Reading the state hands out nothing: every probe is still there.
+		takeAllProbes();
+		assertThat(breaker.tryAcquirePermit()).isFalse();
+
+		// A new OPEN starts a new wait.
+		record(AttemptOutcome.ERROR, PROBES);
+		assertThat(breaker.state()).isEqualTo(CircuitState.OPEN);
+	}
+
+		void record(AttemptOutcome status, int times) {
 		for (int i = 0; i < times; i++) {
 			breaker.record(new Outcome(status, 1, null, null));
 		}

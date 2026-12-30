@@ -90,6 +90,8 @@ public class NotificationWorker {
     void init() {
         for (StreamName stream : workerProperties.streams()) {
             permits.put(stream, new Semaphore(workerProperties.concurrency().get(stream)));
+            int limit = workerProperties.concurrency().get(stream);
+            metrics.inflight(stream, () -> limit - permits.get(stream).availablePermits());
         }
         createGroups();
     }

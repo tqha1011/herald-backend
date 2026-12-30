@@ -27,6 +27,11 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
     List<Notification> findByStatusOrderByUpdatedAtDescIdDesc(NotificationStatus status, Pageable page);
 
+    interface CurrentCounts {
+        long getSending();
+        long getRetryWait();
+        long getDead();
+    }
     /**
      * DEAD to QUEUED with a fresh retry budget. 0 means it is not dead (any more), or its deadline has
      * passed and sending it would be worse than not.
@@ -99,4 +104,12 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
             set n.status = NotificationStatus.EXPIRED, n.leaseUntil = null, n.updatedAt = :now
             where n.id = :id and n.status = NotificationStatus.SENDING and n.attemptCount = :attemptNo""")
     int markExpired(@Param("id") Long id, @Param("attemptNo") int attemptNo, @Param("now") Instant now);
+
+
+    @Query(value = """
+                select (select count(*) from notifications where status = 'SENDING')    as sending,
+                       (select count(*) from notifications where status = 'RETRY_WAIT') as "retryWait",
+                       (select count(*) from notifications where status = 'DEAD')       as dead
+                """, nativeQuery = true)
+    CurrentCounts countCurrent();
 }

@@ -164,6 +164,23 @@ class WorkerMetricsTest {
 		assertThat(latencies()).isEqualTo(sent);
 	}
 
+	@Test
+	void inflightIsWhatTheWorkerHasInHand() {
+		sim.configure(new Config(1000, 0, 0, 1000, false)); // slow enough to look while it is sending
+		enqueue(null, 0, 0);
+		relay.publishBatch(StreamName.TXN.key());
+
+		worker.processBatch(StreamName.TXN); // returns once the send is started, not finished
+
+		assertThat(inflight()).isEqualTo(1);
+		assertThat(worker.awaitIdle(Duration.ofSeconds(10), StreamName.TXN)).isTrue();
+		assertThat(inflight()).isZero();
+	}
+
+	private double inflight() {
+		return registry.get("herald.worker.inflight").tag("priority", "TXN").gauge().value();
+	}
+
 	private double attempts(String outcome) {
 		return count("herald.provider.attempts", "provider", "primary", "channel", "SMS", "outcome", outcome);
 	}

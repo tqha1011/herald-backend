@@ -6,6 +6,7 @@ import java.util.Locale;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import io.github.tqha1011.herald_backend.notification.NotificationStatus;
 import org.springframework.stereotype.Component;
 
 import io.github.tqha1011.herald_backend.circuitbreaker.CircuitState;
@@ -123,6 +124,18 @@ public class HeraldMetrics {
 		Gauge.builder("herald.provider.circuit.state", () -> code(state.get()))
 				.tag("provider", provider)
 				.tag("channel", channel.name())
+				.register(meterRegistry);
+	}
+
+	public void notificationStatus(NotificationStatus status, Supplier<Number> count){
+		Gauge.builder("herald.notifications.status", count)
+				.tag("status", status.name())
+				.register(meterRegistry);
+	}
+
+	public void inflight(StreamName lane, Supplier<Number> count) {
+		Gauge.builder("herald.worker.inflight", count)
+				.tag("priority", lane.name())
 				.register(meterRegistry);
 	}
 
