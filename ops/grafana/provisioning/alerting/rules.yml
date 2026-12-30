@@ -1,0 +1,189 @@
+# Four alerts, six rules: "OTP slow or stuck" has three signals with different waits.
+# Thresholds are starting values, to revisit after the drill.
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: herald
+    folder: Herald
+    interval: 10s
+    rules:
+      - uid: herald-otp-slow
+        title: OTP slow
+        # Share of OTPs that were late, dead or expired over 5 min.
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: |
+                (
+                    (sum(increase(herald_dispatch_latency_seconds_count{priority="OTP"}[5m])) or vector(0))
+                  - (sum(increase(herald_dispatch_latency_seconds_bucket{priority="OTP",le="1.0"}[5m])) or vector(0))
+                  + (sum(increase(herald_dlq_total{priority="OTP"}[5m])) or vector(0))
+                  + (sum(increase(herald_expired_total{priority="OTP"}[5m])) or vector(0))
+                )
+                /
+                clamp_min(
+                    (sum(increase(herald_dispatch_latency_seconds_count{priority="OTP"}[5m])) or vector(0))
+                  + (sum(increase(herald_dlq_total{priority="OTP"}[5m])) or vector(0))
+                  + (sum(increase(herald_expired_total{priority="OTP"}[5m])) or vector(0)),
+                  1)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.01] }
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: { severity: critical }
+        annotations:
+          summary: More than 1% of OTPs were not sent within 1 s over the last 5 minutes.
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/otp-slow-or-stuck.md
+
+      - uid: herald-otp-stuck
+        title: OTP stuck in the outbox
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: max(herald_outbox_lag_seconds{stream="OTP"})
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [5] }
+        for: 1m
+        noDataState: OK # a stopped app is the "Instance down" alert
+        execErrState: Error
+        labels: { severity: critical }
+        annotations:
+          summary: An OTP has been waiting more than 5 s to reach the queue.
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/otp-slow-or-stuck.md
+
+      - uid: herald-otp-not-consumed
+        title: OTP not being consumed
+        # OTPs wait in the stream and none was sent for a minute: the workers are hung or missing.
+        # Neither "slow" (nothing finishes) nor "stuck in the outbox" (the relay is fine) sees this.
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: |
+                max(herald_queue_depth{stream="OTP"})
+                unless on() (sum(increase(herald_dispatch_latency_seconds_count{priority="OTP"}[1m])) > 0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        labels: { severity: critical }
+        annotations:
+          summary: OTPs are queued and none has been sent for a minute.
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/otp-slow-or-stuck.md
+
+      - uid: herald-circuit-open
+        title: Circuit open
+        # 2 is OPEN. 1 (half open) does not fire.
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: max by (provider, channel) (max_over_time(herald_provider_circuit_state[1m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1.5] }
+        for: 0s
+        noDataState: OK # no breaker exists until the first send
+        execErrState: Error
+        labels: { severity: warning }
+        annotations:
+          summary: "The {{ $labels.provider }} {{ $labels.channel }} breaker was open in the last minute."
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/circuit-open.md
+
+      - uid: herald-dlq-growing
+        title: DLQ growing
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: sum(increase(herald_dlq_total[5m]))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [10] }
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: { severity: warning }
+        annotations:
+          summary: More than 10 notifications died in the last 5 minutes.
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/dlq-growing.md
+
+      - uid: herald-instance-down
+        title: Instance down
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: { from: 600, to: 0 }
+            model:
+              refId: A
+              instant: true
+              expr: up{job="herald"}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+        for: 1m
+        noDataState: Alerting # no "up" at all means nothing is being scraped
+        execErrState: Error
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus has not been able to scrape the app for 1 minute."
+          runbook_url: https://github.com/tqha1011/herald-backend/blob/main/docs/runbooks/instance-down.md

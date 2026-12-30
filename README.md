@@ -229,7 +229,7 @@ Metrics are on `/actuator/prometheus`.
 docker compose -f ops/compose-observability.yml up -d     # Prometheus :9090, Grafana :3000
 ```
 
-Grafana opens without a login and loads the **Herald** dashboard from `ops/grafana/dashboards/`: <http://localhost:3000/d/herald>. Alerts are still being built.
+Grafana opens without a login and loads the **Herald** dashboard from `ops/grafana/dashboards/`: <http://localhost:3000/d/herald>. Alert rules are in `ops/grafana/provisioning/alerting/`, each with a runbook in [`docs/runbooks/`](docs/runbooks/). They show in Grafana only; no contact point sends them anywhere yet.
 
 <p align="center">
   <img src="docs/assets/dashboard.png" alt="The Herald dashboard during a load test: service levels, where messages are waiting, traffic and latency per priority lane, provider outcomes and a circuit breaker opening and closing" width="100%">
