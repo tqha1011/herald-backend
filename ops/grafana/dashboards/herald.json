@@ -1279,7 +1279,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Per instance. A hand-written breaker stays OPEN until a new notification arrives.",
+      "description": "Per instance. HALF_OPEN means the wait is over and the next call will probe.",
       "targets": [
         {
           "datasource": {

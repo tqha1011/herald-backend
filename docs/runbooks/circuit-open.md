@@ -17,9 +17,8 @@
 - **One provider open:** check the vendor's status. Nothing to do in Herald unless the secondary also struggles.
 - **Both open:** this is an outage for that channel. Contact the vendors. Watch "Retries, dead and expired".
 
-## The alert does not clear
+## When the alert clears
 
-A hand-written breaker (`herald.circuit-breaker.type=hand`) leaves `OPEN` only when a send asks it for permission.
+About a minute after the breaker leaves `OPEN`. It does so when the 30 s wait is over, even with no traffic: it then shows `HALF_OPEN`, which means "ready to probe", not "healthy". The next call on that integration decides. For the secondary that is the next failover.
 
-- **Primary:** every new notification on the channel asks. With no traffic it stays `OPEN`; send one notification to let it probe.
-- **Secondary:** it is asked only while the primary refuses. Once the primary is healthy again, nothing asks the secondary, so it stays `OPEN` and the alert keeps firing. Sending notifications does not help. It will probe at the next failover; restarting the instance also resets it.
+An alert that keeps firing means the probes keep failing and the breaker opens again.

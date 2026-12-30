@@ -43,3 +43,24 @@ From Prometheus, over each fault plus about 15 s.
 |---|---|
 | primary | first at 23:28:55 for 60 s, last from 23:33:35 to 23:36:35 |
 | secondary | from 23:31:05 until the app was stopped at 00:18 |
+
+## Second run (2026-12-30)
+
+Same setup, after `state()` of both breakers was changed to report `HALF_OPEN` once the wait is over.
+
+| # | Fault | Lasted | Alert | Fired after | Cleared after |
+|---|---|---|---|---|---|
+| 6 | both providers errors 20% | 246 s | DLQ growing | 216 s | 261 s |
+| 6 | | | OTP slow | 45 s | 225 s |
+| 6 | | | Circuit open | 55 s | 90 s |
+| 6 | | | OTP not being consumed | pending twice, did not fire | |
+| 7 | both providers errors 100% | 40 s | Circuit open | 8 s | 89 s |
+
+| # | Accepted | primary OK | primary ERROR | secondary OK | secondary ERROR | Retries | Died |
+|---|---|---|---|---|---|---|---|
+| 6 | 7830 | 3200 | 734 | 2094 | 491 | 1210 | 15 |
+| 7 | 1650 | 274 | 20 | 0 | 15 | 35 | 0 |
+
+In scenario 7 both SMS breakers were `OPEN` from 10:47:20 and `CLOSED` at 10:48:20. The secondary was
+probed by traffic, so this run does not exercise a standby that nothing asks;
+`ProviderCircuitBreakerContractTest#stateShowsHalfOpenOnceTheWaitHasPassedEvenIfNobodyAsks` does.
