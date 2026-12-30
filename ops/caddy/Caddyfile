@@ -1,0 +1,24 @@
+# Front door for a public deploy. The app has no login, so the admin paths get a password here.
+# The app's own port (8080) must not be published, or these rules can simply be walked around.
+#
+# SITE_ADDRESS         a domain gets HTTPS by itself; with the default :80 the password travels in the clear
+# ADMIN_PASSWORD_HASH  docker run --rm -it caddy:2 caddy hash-password
+#                      (in a compose .env file, quote it with '...' because of the $ signs)
+# APP_UPSTREAM         where the app listens, app:8080 by default
+
+{$SITE_ADDRESS::80} {
+	# Tomcat drops ";..." from a path before routing, so /v1/notifications/..;/dlq would reach
+	# /v1/dlq without matching the rule below. Nothing here needs a semicolon.
+	@semicolon path_regexp ;
+	respond @semicolon 400
+
+	@admin {
+		path /sim /sim/* /v1/dlq /v1/dlq/* /actuator /actuator/*
+		not path /actuator/health
+	}
+	basic_auth @admin {
+		{$ADMIN_USER:admin} {$ADMIN_PASSWORD_HASH}
+	}
+
+	reverse_proxy {$APP_UPSTREAM:app:8080}
+}
