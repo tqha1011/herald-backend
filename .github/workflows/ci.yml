@@ -31,18 +31,6 @@ jobs:
       - name: Run Maven build
         run: mvn -B clean verify
   docker:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: docker/setup-buildx-action@v4
-
-      - name: Build the image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: false
-          tags: herald:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+    needs: build
+    uses: ./.github/workflows/docker-ci.yml
+    secrets: inherit
