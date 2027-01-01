@@ -243,8 +243,8 @@ in Grafana only; nothing sends them anywhere yet.
 ## Deploy to AWS EC2
 
 Caddy, the app, Postgres and Redis on one server, from [`deploy/compose-prod.yaml`](deploy/compose-prod.yaml).
-Only Caddy publishes ports. CI pushes `hatranquang2006/herald` on every push to `main`, so the server never
-builds. The control room is not deployed.
+Only Caddy publishes ports. CI builds and pushes `hatranquang2006/herald` from `main`, then deploys it, so
+the server never builds. The control room is not deployed.
 
 <details>
 <summary><b>Step-by-step guide</b></summary>
@@ -256,7 +256,7 @@ builds. The control room is not deployed.
 | AMI | Ubuntu 24.04 LTS |
 | Type | x86_64 with 2 GB of memory, such as `t3.small`. The image is not built for ARM (`t4g`). |
 | Address | An Elastic IP, associated with the instance |
-| Security group, inbound | `80` and `443` from anywhere, `22` from your own IP |
+| Security group, inbound | `80` and `443` from anywhere, `22` from your own IP, only until Session Manager works (step 5) |
 | DNS | An A record for your domain pointing at the Elastic IP |
 
 Install Docker, then add 2 GB of swap:
@@ -317,6 +317,46 @@ curl -u admin https://<your-domain>/v1/dlq                                  # as
 
 `/sim`, `/v1/dlq` and `/actuator` (except health) need the admin password. The rest of the API, including
 `POST /v1/notifications`, is open to anyone who can reach the server.
+
+### 5. Deploy automatically from CI
+
+On a push to `main` that changes the backend or `deploy/`, [`cd.yml`](.github/workflows/cd.yml) sends the
+deploy files to the server through AWS Systems Manager and runs `deploy.sh <commit-sha>`. GitHub signs in to
+AWS with OIDC, so it holds no AWS key or SSH key. `.env` stays on the server. Steps 1 to 4 come first.
+
+Set up once in AWS:
+
+1. An IAM role for EC2 with the `AmazonSSMManagedInstanceCore` policy, attached to the instance.
+2. An IAM OIDC provider for `https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`.
+3. An IAM role for GitHub that trusts this provider, only for `main` of this repository:
+
+   ```json
+   "Action": "sts:AssumeRoleWithWebIdentity",
+   "Condition": {"StringEquals": {
+     "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+     "token.actions.githubusercontent.com:sub": "repo:<owner>@<owner-id>/<repo>@<repo-id>:ref:refs/heads/main"
+   }}
+   ```
+
+   It needs `ssm:SendCommand` on the instance and on the `AWS-RunShellScript` document, and
+   `ssm:GetCommandInvocation`.
+
+Then add the repository secrets `AWS_ROLE_ARN`, `AWS_REGION` and `EC2_INSTANCE_ID`.
+
+Anyone who can push to `main` can run commands as root on the server, so protect the branch.
+
+### Open a shell on the server
+
+In the EC2 console: select the instance, **Connect**, **Session Manager**, **Connect**. No SSH key or open
+port 22 is needed.
+
+```bash
+sudo su - ubuntu                                            # the session starts as ssm-user
+cd herald
+docker compose -f compose-prod.yaml ps
+docker compose -f compose-prod.yaml logs -f --tail 100 app  # Ctrl+C to stop following
+./deploy.sh <commit-sha>                                    # roll back to an older build
+```
 
 </details>
 
