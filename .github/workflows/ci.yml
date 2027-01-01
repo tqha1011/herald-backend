@@ -13,10 +13,38 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  detect-change:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      backend_changed: ${{ steps.detect.outputs.backend }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Check path filters
+        uses: dorny/paths-filter@v4
+        id: detect
+        with:
+          filters: |
+            backend:
+                - 'src/**'
+                - 'Dockerfile'
+                - 'pom.xml'
+                - '.github/workflows/docker-ci.yml'
+                - '.github/workflows/ci.yml'
+
   build:
+    needs: detect-change
+    if: needs.detect-change.outputs.backend_changed == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: src
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -30,7 +58,18 @@ jobs:
 
       - name: Run Maven build
         run: mvn -B clean verify
+
+
   docker:
     needs: build
     uses: ./.github/workflows/docker-ci.yml
+    secrets: inherit
+
+  deploy:
+    needs: docker
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cd.yml
     secrets: inherit
