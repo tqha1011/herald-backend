@@ -33,6 +33,7 @@ jobs:
                 - 'web/package-lock.json'
   build-and-test:
     name: Frontend Build and Test
+    needs: detect-change
     if: needs.detect-change.outputs.frontend_changed == 'true'
     runs-on: ubuntu-latest
     defaults:
