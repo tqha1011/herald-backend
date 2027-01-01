@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: web
 
       - name: Setup Node.js environment
         uses: actions/setup-node@v7
