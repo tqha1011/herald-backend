@@ -64,3 +64,12 @@ jobs:
     needs: build
     uses: ./.github/workflows/docker-ci.yml
     secrets: inherit
+
+  deploy:
+    needs: docker
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/cd.yml
+    secrets: inherit
